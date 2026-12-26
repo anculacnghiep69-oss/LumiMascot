@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<device-admin>
+    <uses-policies>
+        <!-- Khung sẵn sàng cho chế độ quản lý thiết bị con (Device Owner / Parental Control) -->
+        <limit-password />
+    </uses-policies>
+</device-admin>

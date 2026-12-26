@@ -1,0 +1,14 @@
+{
+  "name": "lumimascot-family-backend",
+  "version": "0.1.0",
+  "description": "Family Sync & Mascot-to-Mascot Relay Server (REST + WebSocket + FCM hook) for LumiMascot",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/relay.test.js"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

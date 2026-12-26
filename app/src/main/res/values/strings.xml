@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">LumiMascot</string>
+    <string name="device_admin_label">LumiMascot Family Guard</string>
+    <string name="device_admin_description">Cho phép linh vật gia đình hỗ trợ quản lý định vị an toàn trên thiết bị của con khi được phụ huynh thiết lập.</string>
+</resources>
