@@ -61,7 +61,7 @@ class MascotOverlayService : Service() {
     private lateinit var windowManager: WindowManager
     private var overlayView: ComposeView? = null
     private var lifecycleOwner: OverlayLifecycleOwner? = null
-    private lateinit var layoutParams: WindowManager.LayoutParams
+    private lateinit var windowParams: WindowManager.LayoutParams
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -88,7 +88,7 @@ class MascotOverlayService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        layoutParams = WindowManager.LayoutParams(
+        windowParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayType,
@@ -108,9 +108,9 @@ class MascotOverlayService : Service() {
             setContent {
                 FloatingMascotBubble(
                     onDrag = { dx, dy ->
-                        layoutParams.x += dx.roundToInt()
-                        layoutParams.y += dy.roundToInt()
-                        overlayView?.let { windowManager.updateViewLayout(it, layoutParams) }
+                        windowParams.x += dx.roundToInt()
+                        windowParams.y += dy.roundToInt()
+                        overlayView?.let { windowManager.updateViewLayout(it, windowParams) }
                     },
                     onOpenDashboard = {
                         val openIntent = Intent(this@MascotOverlayService, MainActivity::class.java).apply {
@@ -123,7 +123,7 @@ class MascotOverlayService : Service() {
         }
 
         overlayView = view
-        windowManager.addView(view, layoutParams)
+        windowManager.addView(view, windowParams)
     }
 
     override fun onDestroy() {
