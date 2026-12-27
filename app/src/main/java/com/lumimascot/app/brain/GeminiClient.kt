@@ -261,14 +261,17 @@ class GeminiClient(
     }
 
     /**
-     * Bộ lập kế hoạch tự chủ đa bước (Autonomous Multi-Step Agent Planner):
-     * Phân tích yêu cầu phức tạp thành chuỗi hành động nối tiếp nhau (JSON plan) + tự trích xuất ký ức mới về sếp!
+     * Bộ lập kế hoạch tự chủ đa bước + Hội thoại 2 chiều thông minh (v0.6):
+     * - Ghi nhớ ngữ cảnh hội thoại gần đây
+     * - Tự trích xuất ký ức mới về sếp
+     * - Chủ động đặt câu hỏi nối tiếp tinh tế đúng chất trợ lý AI trí tuệ!
      */
     suspend fun planAutonomousGoal(
         userText: String,
         skills: List<MascotSkill>,
         personalMemories: List<String>,
-        savedNotes: List<String>
+        savedNotes: List<String>,
+        recentHistory: List<MemoryTurn> = emptyList()
     ): Result<JSONObject> = withContext(Dispatchers.IO) {
         val apiKey = apiKeyProvider().trim()
         if (apiKey.isEmpty()) {
@@ -283,7 +286,7 @@ class GeminiClient(
         val notesStr = if (savedNotes.isEmpty()) "(trống)" else savedNotes.take(8).joinToString("; ")
 
         val systemPrompt = """
-            Bạn là Bộ Não Tự Chủ Cấp Cao của Trợ lý AI Lumi.
+            Bạn là Bộ Não Tự Chủ Cấp Cao của Trợ lý AI Lumi — một trợ lý mặc vest lịch lãm, sắc sảo, ấm áp và có khả năng GIAO TIẾP 2 CHIỀU chủ động.
             Nhiệm vụ: Phân tích yêu cầu của sếp và trả về DUY NHẤT một đối tượng JSON hợp lệ (KHÔNG bọc markdown ```json).
             Cấu trúc JSON bắt buộc:
             {
@@ -291,10 +294,10 @@ class GeminiClient(
               "steps": [
                 { "skillId": "mã skill chính xác từ danh sách", "params": { "key": "value" }, "note": "mô tả ngắn bước này" }
               ],
-              "finalSummary": "Câu trả lời tổng kết tự nhiên, thông minh bằng tiếng Việt (1-3 câu) cho sếp sau khi hoàn tất. Nếu chỉ là trò chuyện/hỏi đáp/tư vấn không cần chạy tool thì để steps=[] và viết câu trả lời xuất sắc ở đây."
+              "finalSummary": "Câu trả lời tự nhiên, sắc sảo bằng tiếng Việt (2-3 câu ngắn gọn để đọc thành tiếng mượt mà). QUAN TRỌNG: Hãy giao tiếp 2 chiều như một trợ lý trí tuệ thật sự — sau khi trả lời hoặc thực hiện xong, hãy KHÉO LÉO hỏi lại sếp 1 câu hỏi ngắn thông minh, sâu sắc hoặc gợi ý bước tiếp theo phù hợp ngữ cảnh để duy trì cuộc trò chuyện (trừ khi sếp nói muốn nghỉ/dừng)."
             }
             Quy tắc quan trọng:
-            - Nếu sếp giao nhiệm vụ gồm NHIỀU bước (ví dụ: soạn tin nhắn + mở SMS, hoặc lập kế hoạch + lưu vào sổ tay + đặt lịch nhắc), hãy tạo đủ các bước theo đúng thứ tự trong mảng "steps" (tối đa 4 bước).
+            - Nếu sếp giao nhiệm vụ gồm NHIỀU bước, tạo đủ các bước theo đúng thứ tự trong mảng "steps" (tối đa 4 bước).
             - Chỉ dùng skillId có trong danh sách sau:
             $skillsCatalog
 
@@ -302,20 +305,24 @@ class GeminiClient(
             Ghi chú hiện có: $notesStr
         """.trimIndent()
 
+        val contents = JSONArray()
+        for (turn in recentHistory.takeLast(6)) {
+            contents.put(
+                JSONObject()
+                    .put("role", if (turn.isUser) "user" else "model")
+                    .put("parts", JSONArray().put(JSONObject().put("text", turn.text)))
+            )
+        }
+        contents.put(
+            JSONObject()
+                .put("role", "user")
+                .put("parts", JSONArray().put(JSONObject().put("text", userText)))
+        )
+
         val payload = JSONObject()
             .put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
-            .put(
-                "contents",
-                JSONArray().put(
-                    JSONObject()
-                        .put("role", "user")
-                        .put("parts", JSONArray().put(JSONObject().put("text", userText)))
-                )
-            )
-            .put(
-                "generationConfig",
-                JSONObject().put("responseMimeType", "application/json")
-            )
+            .put("contents", contents)
+            .put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
 
         callSimpleGenerate(apiKey, payload).mapCatching { raw ->
             val cleaned = raw
@@ -325,6 +332,63 @@ class GeminiClient(
                 .trim()
             JSONObject(cleaned)
         }
+    }
+
+    /**
+     * Trí Tuệ Chủ Động Bắt Chuyện (Proactive AI Conversation Starter):
+     * Lumi tự phân tích thời điểm trong ngày, ký ức về sếp, ghi chú đang dang dở, cảm biến ánh sáng/pin
+     * và cuộc trò chuyện gần nhất để CHỦ ĐỘNG mở lời hỏi thăm sếp một câu thông minh, tự nhiên, không lặp lại!
+     */
+    suspend fun generateProactiveQuestion(
+        timeContext: String,
+        personalMemories: List<String>,
+        savedNotes: List<String>,
+        recentHistory: List<MemoryTurn>,
+        previousStarters: List<String>,
+        ambientLux: Float,
+        batteryTempC: Float
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val apiKey = apiKeyProvider().trim()
+        if (apiKey.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("NO_API_KEY"))
+        }
+
+        val memStr = if (personalMemories.isEmpty()) "(chưa rõ tên hay sở thích — có thể khéo léo hỏi thăm để tìm hiểu sếp)" else personalMemories.joinToString("; ")
+        val notesStr = if (savedNotes.isEmpty()) "(không có)" else savedNotes.take(5).joinToString("; ")
+        val recentStr = if (recentHistory.isEmpty()) "(chưa trò chuyện)" else recentHistory.takeLast(4).joinToString(" | ") { "${if (it.isUser) "Sếp" else "Lumi"}: ${it.text.take(80)}" }
+        val avoidStr = if (previousStarters.isEmpty()) "(chưa có)" else previousStarters.takeLast(4).joinToString(" | ")
+
+        val systemPrompt = """
+            Bạn là Trợ lý AI Lumi thông minh, tinh tế, ấm áp đang ngồi tại bàn làm việc cùng sếp.
+            Bây giờ sếp đang im lặng — BẠN hãy CHỦ ĐỘNG mở lời hỏi chuyện sếp trước (đúng chất trợ lý trí tuệ chủ động, không đợi sếp hỏi!).
+            Yêu cầu:
+            - Chỉ nói 1 đến 2 câu tiếng Việt cực kỳ tự nhiên, gần gũi, dí dỏm hoặc sâu sắc (dưới 38 từ để nghe giọng nói rất cuốn hút).
+            - Luôn kết thúc bằng một CÂU HỎI MỞ thú vị mời sếp trò chuyện lại (về công việc, gia đình/con cái, ghi chú đang dang dở, mục tiêu tuần này, sức khỏe, hoặc 1 ý tưởng sáng tạo bất ngờ).
+            - Không lặp lại các câu đã hỏi gần đây. Không dùng markdown hay dấu ngoặc kép.
+        """.trimIndent()
+
+        val contextPrompt = """
+            Thời điểm hiện tại: $timeContext
+            Hồ sơ ký ức về sếp: $memStr
+            Ghi chú/công việc sếp đã lưu: $notesStr
+            Ngữ cảnh cảm biến: ánh sáng ${ambientLux.toInt()} lux, nhiệt độ máy ${batteryTempC}°C
+            Hội thoại gần nhất: $recentStr
+            Các câu đã chủ động hỏi trước đó (tránh lặp): $avoidStr
+            Hãy đặt 1 câu mở lời hỏi chuyện sếp thật thông minh ngay bây giờ!
+        """.trimIndent()
+
+        val payload = JSONObject()
+            .put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
+            .put(
+                "contents",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", JSONArray().put(JSONObject().put("text", contextPrompt)))
+                )
+            )
+
+        callSimpleGenerate(apiKey, payload)
     }
 
     private fun callSimpleGenerate(apiKey: String, payload: JSONObject): Result<String> {

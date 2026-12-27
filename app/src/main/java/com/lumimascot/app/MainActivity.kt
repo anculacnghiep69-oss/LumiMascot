@@ -88,6 +88,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.lumimascot.app.brain.GeminiClient
 import com.lumimascot.app.brain.MascotBrain
+import com.lumimascot.app.brain.ProactiveCompanionEngine
 import com.lumimascot.app.brain.SkillRegistry
 import com.lumimascot.app.data.LumiPreferences
 import com.lumimascot.app.model.FamilyRole
@@ -146,6 +147,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var voiceManager: VoiceManager
     private lateinit var geminiClient: GeminiClient
     private lateinit var brain: MascotBrain
+    private lateinit var proactiveEngine: ProactiveCompanionEngine
     private var shakeDetector: ShakeDetector? = null
     private var sixthSenseMonitor: SixthSenseMonitor? = null
     private var clapFinderEngine: ClapFinderEngine? = null
@@ -157,7 +159,8 @@ class MainActivity : ComponentActivity() {
     private val liveMessages = mutableStateListOf<ChatBubble>()
     private val personalMemoriesState = mutableStateListOf<String>()
 
-    private var pendingMicAction: String? = null // "voice" | "clap"
+    private var pendingMicAction: String? = null // "voice" | "clap" | "live_dialogue"
+    private var consecutiveSilentTimeouts = 0
     private var pendingVisionPrompt = "Hãy nhìn bức ảnh này, mô tả và giải thích hữu ích nhất bằng tiếng Việt."
 
     private val permissionLauncher = registerForActivityResult(
@@ -168,6 +171,7 @@ class MainActivity : ComponentActivity() {
             when (pendingMicAction) {
                 "voice" -> startVoiceCapture()
                 "clap" -> enableClapFinderInternal(true)
+                "live_dialogue" -> enableLiveDialogueInternal(true)
             }
         }
         pendingMicAction = null
@@ -195,6 +199,7 @@ class MainActivity : ComponentActivity() {
         MascotStateBus.setScamShieldEnabled(prefs.scamShieldEnabled)
         MascotStateBus.setSixthSenseEnabled(prefs.sixthSenseEnabled)
         MascotStateBus.setClapFinderEnabled(prefs.clapFinderEnabled)
+        MascotStateBus.setProactiveChatEnabled(prefs.proactiveChatEnabled)
         MascotStateBus.setGeminiConnected(prefs.geminiApiKey.isNotBlank())
         runCatching { MascotSuitStyle.valueOf(prefs.suitStyleName) }
             .onSuccess { MascotStateBus.restoreSuitStyle(it) }
@@ -244,7 +249,9 @@ class MainActivity : ComponentActivity() {
         val registry = SkillRegistry().apply {
             register(
                 LiveInterpreterSkill(geminiClient) { translated, locale ->
-                    voiceManager.speakInLocale(translated, locale, voiceEnabledState.value)
+                    voiceManager.speakInLocale(translated, locale, voiceEnabledState.value) {
+                        scheduleNextLiveListenIfActive()
+                    }
                 }
             )
             register(MeetingSecretarySkill(geminiClient, prefs))
@@ -287,13 +294,21 @@ class MainActivity : ComponentActivity() {
             }
         )
 
+        // Động cơ Trí Tuệ Chủ Động: Lumi tự mở lời hỏi thăm sếp theo ngữ cảnh, không chờ sếp hỏi!
+        proactiveEngine = ProactiveCompanionEngine(
+            scope = lifecycleScope,
+            brain = brain,
+            onProactiveMessage = { question ->
+                deliverProactiveQuestion(question)
+            }
+        )
+
         liveMessages.add(
             ChatBubble(
                 isUser = false,
-                text = "Xin chào sếp! Chào mừng đến văn phòng riêng của Trợ lý Lumi v5.0 🎩🖥️\n" +
-                    "• Bộ Não Tự Chủ Đa Bước: Giao 1 câu phức tạp, em tự chia bước & thực thi liên hoàn!\n" +
-                    "• 🌐 Phiên dịch Cabin 2 chiều (nói tiếng Anh/Nhật/Hàn/Trung chuẩn bản xứ).\n" +
-                    "• 🎙️ Thư ký Họp AI + ✍️ Soạn thảo tự copy Clipboard + 👏 Vỗ tay 2 cái tìm máy rảnh tay!"
+                text = "Xin chào sếp! Trợ lý Lumi v6.0 đã sẵn sàng GIAO TIẾP 2 CHIỀU CHỦ ĐỘNG 🎩🗣️\n" +
+                    "• Bật nút '🗣️ Đàm thoại 2 chiều' để trò chuyện liên hoàn rảnh tay (em nói xong tự nghe tiếp).\n" +
+                    "• Em cũng sẽ tự chủ động hỏi thăm & gợi chuyện thông minh khi sếp đang rảnh nhé!"
             )
         )
 
@@ -339,6 +354,8 @@ class MainActivity : ComponentActivity() {
                     relayStatus = relayStatusState.value,
                     onSendCommand = { executeUserCommand(it) },
                     onMicClick = { toggleVoiceListening() },
+                    onToggleLiveDialogue = { toggleLiveDialogue() },
+                    onTriggerProactiveNow = { proactiveEngine.triggerProactiveNow() },
                     onVisionEyeClick = {
                         launchVisionEye("Hãy phân tích bức ảnh này, giải thích rõ ràng và hữu ích nhất bằng tiếng Việt.")
                     },
@@ -361,6 +378,7 @@ class MainActivity : ComponentActivity() {
                         MascotStateBus.setRenderMode(mode)
                     },
                     onPetMascot = {
+                        proactiveEngine.recordUserActivity()
                         val score = MascotStateBus.petMascot()
                         prefs.affectionScore = score
                         voiceManager.speak(
@@ -390,6 +408,11 @@ class MainActivity : ComponentActivity() {
                     },
                     onToggleClapFinder = { enabled ->
                         requestToggleClapFinder(enabled)
+                    },
+                    onToggleProactiveChat = { enabled ->
+                        prefs.proactiveChatEnabled = enabled
+                        MascotStateBus.setProactiveChatEnabled(enabled)
+                        if (enabled) proactiveEngine.start() else proactiveEngine.stop()
                     },
                     onApiKeyVerified = { reply ->
                         MascotStateBus.setGeminiConnected(true)
@@ -541,6 +564,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         shakeDetector?.start()
         sixthSenseMonitor?.start()
+        if (prefs.proactiveChatEnabled) proactiveEngine.start()
         if (prefs.clapFinderEnabled && !MascotStateBus.state.value.isListening) {
             clapFinderEngine?.start()
         }
@@ -550,6 +574,10 @@ class MainActivity : ComponentActivity() {
         super.onPause()
         shakeDetector?.stop()
         sixthSenseMonitor?.stop()
+        proactiveEngine.stop()
+        if (MascotStateBus.state.value.liveDialogueActive) {
+            enableLiveDialogueInternal(false)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -559,24 +587,89 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Lumi CHỦ ĐỘNG mở lời hỏi chuyện sếp trước (không đợi sếp hỏi!).
+     * Nếu đang bật chế độ Đàm thoại 2 chiều, nói xong Lumi tự mở micro nghe sếp trả lời!
+     */
+    private fun deliverProactiveQuestion(question: String) {
+        liveMessages.add(ChatBubble(isUser = false, text = "💬 $question"))
+        MascotStateBus.updateMood(MascotMood.HAPPY, "💬 $question")
+        voiceManager.speak(question, MascotMood.HAPPY, voiceEnabledState.value) {
+            scheduleNextLiveListenIfActive()
+        }
+    }
+
+    private fun toggleLiveDialogue() {
+        val currentlyActive = MascotStateBus.state.value.liveDialogueActive
+        if (currentlyActive) {
+            enableLiveDialogueInternal(false)
+            return
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pendingMicAction = "live_dialogue"
+            permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+            return
+        }
+        enableLiveDialogueInternal(true)
+    }
+
+    private fun enableLiveDialogueInternal(enabled: Boolean) {
+        consecutiveSilentTimeouts = 0
+        MascotStateBus.setLiveDialogueActive(enabled)
+        if (enabled) {
+            proactiveEngine.recordUserActivity()
+            // Bật loa tự động để sếp nghe được cuộc trò chuyện 2 chiều
+            if (!voiceEnabledState.value) {
+                voiceEnabledState.value = true
+                prefs.voiceReplyEnabled = true
+            }
+            // Lumi chủ động mở đầu cuộc trò chuyện bằng 1 câu hỏi thông minh rồi tự mở micro lắng nghe!
+            proactiveEngine.triggerProactiveNow()
+        } else {
+            voiceManager.stopListening()
+            partialSpeechState.value = ""
+            MascotStateBus.updateMood(MascotMood.IDLE, "Đã dừng Đàm thoại 2 chiều. Cần gọi em cứ bấm Micro nhé!")
+            if (prefs.clapFinderEnabled) clapFinderEngine?.start()
+        }
+    }
+
+    private fun scheduleNextLiveListenIfActive() {
+        if (!MascotStateBus.state.value.liveDialogueActive) return
+        lifecycleScope.launch {
+            delay(550L)
+            if (MascotStateBus.state.value.liveDialogueActive && !MascotStateBus.state.value.isListening) {
+                startVoiceCapture()
+            }
+        }
+    }
+
     private fun executeUserCommand(text: String) {
         val cleaned = text.trim()
         if (cleaned.isEmpty()) return
+        proactiveEngine.recordUserActivity()
+        consecutiveSilentTimeouts = 0
         liveMessages.add(ChatBubble(isUser = true, text = cleaned))
-        MascotStateBus.updateMood(MascotMood.WORKING, "🧠 Đang lập kế hoạch tự chủ...")
+        MascotStateBus.updateMood(MascotMood.WORKING, "🧠 Đang suy nghĩ & lập kế hoạch...")
 
         lifecycleScope.launch {
             val result = brain.handleUserInput(this@MainActivity, cleaned)
             MascotStateBus.updateMood(result.mood, result.replyText)
             liveMessages.add(ChatBubble(isUser = false, text = result.replyText))
-            // Nếu skill đã tự đọc bằng giọng ngoại ngữ (Phiên dịch Cabin) thì không đọc đè tiếng Việt
+
+            if (result.metadata["stopLiveDialogue"] == "true") {
+                MascotStateBus.setLiveDialogueActive(false)
+            }
+
             if (result.metadata["spokenExternally"] != "true") {
-                voiceManager.speak(result.replyText, result.mood, voiceEnabledState.value)
+                voiceManager.speak(result.replyText, result.mood, voiceEnabledState.value) {
+                    scheduleNextLiveListenIfActive()
+                }
             }
         }
     }
 
     private fun toggleVoiceListening() {
+        proactiveEngine.recordUserActivity()
         if (MascotStateBus.state.value.isListening) {
             voiceManager.stopListening()
             partialSpeechState.value = ""
@@ -594,9 +687,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startVoiceCapture() {
-        // Tạm nhường Micro từ ClapFinder sang SpeechRecognizer để không xung đột phần cứng
         clapFinderEngine?.stop()
-        partialSpeechState.value = "Đang nghe sếp nói..."
+        partialSpeechState.value = if (MascotStateBus.state.value.liveDialogueActive) {
+            "🗣️ Đàm thoại 2 chiều — Mời sếp nói..."
+        } else {
+            "Đang nghe sếp nói..."
+        }
         voiceManager.startListening(
             onPartialResult = { partial ->
                 partialSpeechState.value = partial
@@ -604,14 +700,38 @@ class MainActivity : ComponentActivity() {
             },
             onFinalResult = { spoken ->
                 partialSpeechState.value = ""
-                if (prefs.clapFinderEnabled) clapFinderEngine?.start()
+                if (prefs.clapFinderEnabled && !MascotStateBus.state.value.liveDialogueActive) {
+                    clapFinderEngine?.start()
+                }
                 executeUserCommand(spoken)
             },
             onError = { errMsg ->
                 partialSpeechState.value = ""
+                val isSilentTimeout = errMsg == "NO_MATCH" || errMsg == "SPEECH_TIMEOUT"
+                if (MascotStateBus.state.value.liveDialogueActive && isSilentTimeout) {
+                    consecutiveSilentTimeouts++
+                    if (consecutiveSilentTimeouts >= 2) {
+                        enableLiveDialogueInternal(false)
+                        liveMessages.add(
+                            ChatBubble(
+                                isUser = false,
+                                text = "Em thấy sếp đang bận nên tạm dừng Đàm thoại 2 chiều nhé. Khi nào rảnh sếp bấm lại '🗣️ Đàm thoại 2 chiều' nha!"
+                            )
+                        )
+                    } else {
+                        scheduleNextLiveListenIfActive()
+                    }
+                    return@startListening
+                }
+
                 if (prefs.clapFinderEnabled) clapFinderEngine?.start()
-                MascotStateBus.updateMood(MascotMood.ALERT, errMsg)
-                liveMessages.add(ChatBubble(isUser = false, text = errMsg))
+                val displayErr = when (errMsg) {
+                    "NO_MATCH" -> "Em chưa nghe rõ sếp nói gì, sếp thử lại nhé!"
+                    "SPEECH_TIMEOUT" -> "Em chưa nghe thấy giọng nói nào."
+                    else -> errMsg
+                }
+                MascotStateBus.updateMood(MascotMood.ALERT, displayErr)
+                liveMessages.add(ChatBubble(isUser = false, text = displayErr))
             }
         )
     }
@@ -619,6 +739,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         LumiNotificationListenerService.onLiveNotificationArrived = null
+        if (::proactiveEngine.isInitialized) proactiveEngine.stop()
         shakeDetector?.stop()
         sixthSenseMonitor?.stop()
         clapFinderEngine?.stop()
@@ -661,6 +782,8 @@ private fun LumiAppRoot(
     relayStatus: String,
     onSendCommand: (String) -> Unit,
     onMicClick: () -> Unit,
+    onToggleLiveDialogue: () -> Unit,
+    onTriggerProactiveNow: () -> Unit,
     onVisionEyeClick: () -> Unit,
     onToggleVoiceReply: (Boolean) -> Unit,
     onSelectSuit: (MascotSuitStyle) -> Unit,
@@ -673,6 +796,7 @@ private fun LumiAppRoot(
     onToggleScamShield: (Boolean) -> Unit,
     onToggleSixthSense: (Boolean) -> Unit,
     onToggleClapFinder: (Boolean) -> Unit,
+    onToggleProactiveChat: (Boolean) -> Unit,
     onApiKeyVerified: (String) -> Unit,
     onClearMemories: () -> Unit,
     onConnectRelay: () -> Unit,
@@ -718,6 +842,8 @@ private fun LumiAppRoot(
                     voiceEnabled = voiceEnabled,
                     onSendCommand = onSendCommand,
                     onMicClick = onMicClick,
+                    onToggleLiveDialogue = onToggleLiveDialogue,
+                    onTriggerProactiveNow = onTriggerProactiveNow,
                     onVisionEyeClick = onVisionEyeClick,
                     onToggleVoiceReply = onToggleVoiceReply,
                     onSelectSuit = onSelectSuit,
@@ -745,6 +871,7 @@ private fun LumiAppRoot(
                     onToggleScamShield = onToggleScamShield,
                     onToggleSixthSense = onToggleSixthSense,
                     onToggleClapFinder = onToggleClapFinder,
+                    onToggleProactiveChat = onToggleProactiveChat,
                     onApiKeyVerified = onApiKeyVerified,
                     onClearMemories = onClearMemories,
                     onConnectRelay = onConnectRelay,
@@ -766,6 +893,8 @@ private fun AssistantTab(
     voiceEnabled: Boolean,
     onSendCommand: (String) -> Unit,
     onMicClick: () -> Unit,
+    onToggleLiveDialogue: () -> Unit,
+    onTriggerProactiveNow: () -> Unit,
     onVisionEyeClick: () -> Unit,
     onToggleVoiceReply: (Boolean) -> Unit,
     onSelectSuit: (MascotSuitStyle) -> Unit,
@@ -791,7 +920,6 @@ private fun AssistantTab(
             .fillMaxSize()
             .padding(horizontal = 14.dp, vertical = 8.dp)
     ) {
-        // Sân khấu chính: Bàn làm việc 3D 60fps HOẶC 3D Xoay 360° HOẶC Pixar 3D
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
@@ -801,6 +929,7 @@ private fun AssistantTab(
             Column(modifier = Modifier.padding(10.dp)) {
                 if (liveState.renderMode == MascotRenderMode.EXECUTIVE_DESK) {
                     val statusTag = when {
+                        liveState.liveDialogueActive -> "🗣️ Đàm thoại 2 chiều"
                         liveState.focusRemainingSeconds > 0 -> {
                             val m = liveState.focusRemainingSeconds / 60
                             val s = liveState.focusRemainingSeconds % 60
@@ -815,7 +944,7 @@ private fun AssistantTab(
                         suitStyle = liveState.suitStyle,
                         isListening = liveState.isListening,
                         isSpeaking = liveState.isSpeaking,
-                        height = 195.dp,
+                        height = 190.dp,
                         statusBadge = statusTag,
                         onPet = onPetMascot
                     )
@@ -835,7 +964,7 @@ private fun AssistantTab(
                             }
                         )
                         Column(modifier = Modifier.padding(start = 10.dp).weight(1f)) {
-                            Text("Lumi 3D v5.0", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                            Text("Lumi 3D v6.0", fontWeight = FontWeight.Bold, fontSize = 17.sp)
                             Text(
                                 text = if (liveState.renderMode == MascotRenderMode.TRUE_360_3D) {
                                     "👆 Vuốt trực tiếp lên Lumi để xoay 360°!"
@@ -856,37 +985,46 @@ private fun AssistantTab(
 
                 Spacer(modifier = Modifier.height(6.dp))
 
-                // Hàng điều khiển nhanh: Thả ra màn hình + Trạng thái AI Key + Bật/tắt Loa
+                // Hàng điều khiển chính: Đàm thoại 2 chiều rảnh tay + Thả màn hình + AI Key + Loa
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Button(
-                        onClick = {
-                            onToggleOverlay(true)
-                            if (hasOverlayPermission()) MascotStateBus.setOverlayActive(true)
-                        },
+                        onClick = onToggleLiveDialogue,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (liveState.liveDialogueActive) Color(0xFF10B981) else MaterialTheme.colorScheme.primary
+                        ),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1.15f)
                     ) {
-                        Text(if (liveState.overlayActive) "✨ Đang nổi" else "Thả ra màn hình", fontSize = 12.sp)
+                        Text(
+                            if (liveState.liveDialogueActive) "🟢 Đang nói 2 chiều" else "🗣️ Đàm thoại 2 chiều",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
-                    if (liveState.overlayActive) {
-                        OutlinedButton(
-                            onClick = { onToggleOverlay(false) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Text("Thu về", fontSize = 12.sp)
-                        }
+                    OutlinedButton(
+                        onClick = {
+                            if (liveState.overlayActive) {
+                                onToggleOverlay(false)
+                            } else {
+                                onToggleOverlay(true)
+                                if (hasOverlayPermission()) MascotStateBus.setOverlayActive(true)
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(if (liveState.overlayActive) "Thu về" else "Thả nổi", fontSize = 11.sp)
                     }
                     OutlinedButton(
                         onClick = onOpenAiSetup,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            if (liveState.geminiConnected) "✅ AI Bật" else "🔑 Gắn Key AI",
-                            fontSize = 12.sp,
+                            if (liveState.geminiConnected) "✅ AI" else "🔑 Key",
+                            fontSize = 11.sp,
                             color = if (liveState.geminiConnected) Color(0xFF15803D) else Color(0xFFD97706)
                         )
                     }
@@ -899,7 +1037,6 @@ private fun AssistantTab(
                     }
                 }
 
-                // Thanh chọn Chế độ 3D + 3 Bộ Vest
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(MascotRenderMode.entries) { mode ->
                         FilterChip(
@@ -930,7 +1067,7 @@ private fun AssistantTab(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // Dải Siêu Năng Lực kỷ nguyên AI (không còn các lệnh tầm thường!)
+        // Dải Siêu Năng Lực kỷ nguyên AI (gồm cả nút Lumi Chủ Động Hỏi Sếp ngay!)
         val quickPrompts = listOf(
             "⚡ Nhiệm vụ Đa bước" to "Tạo kế hoạch ôn tiếng Anh 15 phút cho con, lưu vào sổ tay, rồi đặt lịch nhắc sau 1 phút",
             "🌐 Phiên dịch Anh" to "Dịch sang tiếng Anh: Rất vui được gặp và hợp tác với bạn hôm nay",
@@ -940,6 +1077,12 @@ private fun AssistantTab(
             "🛡️ Quét Lừa Đảo" to "Kiểm tra lừa đảo: Công an gọi yêu cầu tải app VNeID file apk và gửi mã OTP"
         )
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            item {
+                AssistChip(
+                    onClick = onTriggerProactiveNow,
+                    label = { Text("💬 Lumi hỏi sếp", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                )
+            }
             items(quickPrompts) { (label, cmd) ->
                 AssistChip(
                     onClick = { onSendCommand(cmd) },
@@ -1136,6 +1279,7 @@ private fun FamilyAndAiSettingsTab(
     onToggleScamShield: (Boolean) -> Unit,
     onToggleSixthSense: (Boolean) -> Unit,
     onToggleClapFinder: (Boolean) -> Unit,
+    onToggleProactiveChat: (Boolean) -> Unit,
     onApiKeyVerified: (String) -> Unit,
     onClearMemories: () -> Unit,
     onConnectRelay: () -> Unit,
@@ -1182,7 +1326,6 @@ private fun FamilyAndAiSettingsTab(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.padding(14.dp)
             ) {
-                // Huy hiệu trạng thái lưu thực tế từ bộ nhớ máy
                 Text(
                     text = if (savedKeyMasked.isNotBlank()) {
                         "✅ ĐÃ LƯU MÃ TRONG MÁY: $savedKeyMasked"
@@ -1282,8 +1425,8 @@ private fun FamilyAndAiSettingsTab(
             }
         }
 
-        // === 2. CẢM BIẾN THÔNG MINH & BẢO VỆ 24/7 ===
-        Text("👏 Tìm Máy Rảnh Tay & Khiên Bảo Vệ", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        // === 2. GIAO TIẾP CHỦ ĐỘNG, TÌM MÁY RẢNH TAY & KHIÊN BẢO VỆ ===
+        Text("💬 Chủ Động Hỏi Chuyện & Khiên Bảo Vệ", fontWeight = FontWeight.Bold, fontSize = 18.sp)
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
@@ -1293,6 +1436,25 @@ private fun FamilyAndAiSettingsTab(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.padding(14.dp)
             ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("💬 Lumi chủ động bắt chuyện & hỏi thăm", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text(
+                            "Khi sếp rảnh rỗi, Lumi tự quan sát thời gian, ký ức và ghi chú để chủ động mở lời hỏi chuyện thông minh.",
+                            fontSize = 12.sp,
+                            color = Color(0xFF475569)
+                        )
+                    }
+                    Switch(
+                        checked = liveState.proactiveChatEnabled,
+                        onCheckedChange = { onToggleProactiveChat(it) }
+                    )
+                }
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,

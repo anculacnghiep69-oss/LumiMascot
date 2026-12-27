@@ -6,17 +6,15 @@ import com.lumimascot.app.model.MascotCommand
 import com.lumimascot.app.model.MascotCommandAck
 import com.lumimascot.app.model.MascotMood
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
 /**
- * Bộ Não Tự Chủ Đa Bước (Autonomous Multi-Step AI Agent Brain — v0.5):
- * 1. Khi đã kết nối Gemini API Key:
- *    - Tự động lập kế hoạch nhiều bước (tối đa 4 hành động liên hoàn trong 1 câu lệnh duy nhất!)
- *    - Tự trích xuất & lưu ký ức cá nhân dài hạn về sếp & gia đình (Auto-Memory Learning)
- *    - Thực thi lần lượt các kỹ năng và tổng hợp kết quả thông minh
- * 2. Khi ngoại tuyến / chưa nhập Key:
- *    - Chạy bộ định tuyến kỹ năng cục bộ siêu nhanh.
+ * Bộ Não Tự Chủ Đa Bước + Trí Tuệ Hội Thoại 2 Chiều Chủ Động (v0.6):
+ * - Ghi nhớ mạch hội thoại nhiều lượt liên tiếp
+ * - Chủ động đặt câu hỏi phản hồi sâu sắc đúng chất trợ lý trí tuệ
+ * - Tự chủ khởi xướng cuộc trò chuyện dựa trên thời gian, ký ức, ghi chú và cảm biến
  */
 class MascotBrain(
     val registry: SkillRegistry,
@@ -26,24 +24,38 @@ class MascotBrain(
     private val onLearnedPersonalMemory: (String) -> Unit = {}
 ) {
     private val recentHistory = mutableListOf<MemoryTurn>()
+    private val recentProactiveStarters = mutableListOf<String>()
 
     suspend fun handleUserInput(context: Context, userText: String): SkillResult {
         val trimmed = userText.trim()
         if (trimmed.isEmpty()) {
             return SkillResult(
                 success = true,
-                replyText = "Dạ sếp! Em đang ngồi tại bàn làm việc chờ lệnh. Sếp có thể giao cả chuỗi nhiệm vụ phức tạp trong 1 câu nói nhé!",
+                replyText = "Dạ sếp! Em đang ngồi tại bàn làm việc chờ nghe chuyện từ sếp nè. Hôm nay có việc gì quan trọng nhất sếp muốn giải quyết trước?",
                 mood = MascotMood.HAPPY
             )
         }
 
-        // 1. Bộ Não Tự Chủ Đa Bước qua Gemini AI (khi có API Key)
+        val lower = trimmed.lowercase()
+        if (lower.contains("dừng nói chuyện") || lower.contains("tạm nghỉ") || lower.contains("dừng đàm thoại") || lower.contains("im lặng chút")) {
+            val bye = "Dạ vâng thưa sếp! Em tạm dừng đàm thoại để sếp tập trung nhé, khi nào cần cứ gọi em ạ."
+            recordTurn(trimmed, bye)
+            return SkillResult(
+                success = true,
+                replyText = bye,
+                mood = MascotMood.IDLE,
+                metadata = mapOf("stopLiveDialogue" to "true")
+            )
+        }
+
+        // 1. Bộ Não Tự Chủ Đa Bước + Hội thoại 2 chiều qua Gemini AI
         if (geminiClient != null) {
             val planResult = geminiClient.planAutonomousGoal(
                 userText = trimmed,
                 skills = registry.listAll(),
                 personalMemories = personalMemoriesProvider(),
-                savedNotes = notesProvider()
+                savedNotes = notesProvider(),
+                recentHistory = recentHistory
             )
 
             if (planResult.isSuccess) {
@@ -96,7 +108,8 @@ class MascotBrain(
                                 append(memoryNotice)
                             }
                         } else {
-                            "${stepReports.first()}$memoryNotice"
+                            val followUp = if (finalSummary.isNotBlank() && !spokenExternally) "\n\n🎩 $finalSummary" else ""
+                            "${stepReports.first()}$followUp$memoryNotice"
                         }
                         recordTurn(trimmed, combined)
                         return SkillResult(
@@ -114,7 +127,6 @@ class MascotBrain(
                     return SkillResult(true, reply, MascotMood.HAPPY)
                 }
             } else {
-                // Nếu lỗi không phải do thiếu key thì thử Fallback sang Function Calling chuẩn hoặc offline
                 val errMsg = planResult.exceptionOrNull()?.message.orEmpty()
                 if (errMsg != "NO_API_KEY") {
                     val fallback = executeOffline(context, trimmed)
@@ -124,23 +136,107 @@ class MascotBrain(
                     }
                     return SkillResult(
                         success = false,
-                        replyText = "Tạm thời chưa kết nối được Gemini ($errMsg). Sếp kiểm tra lại API Key trong tab 'Gia đình & AI' hoặc dùng các lệnh cục bộ nhé!",
+                        replyText = "Tạm thời chưa kết nối được Gemini ($errMsg). Sếp kiểm tra lại API Key trong tab 'AI & Gia đình' nhé!",
                         mood = MascotMood.ALERT
                     )
                 }
             }
         }
 
-        // 2. Chế độ xử lý ngoại tuyến thông minh
+        // 2. Chế độ xử lý ngoại tuyến thông minh (vẫn hỏi lại 2 chiều!)
         val offlineResult = executeOffline(context, trimmed)
         if (offlineResult != null) {
             recordTurn(trimmed, offlineResult.replyText)
             return offlineResult
         }
 
-        val reply = "Em nghe sếp nói: \"$trimmed\". Sếp nhập & kiểm tra Gemini API Key ở tab 'Gia đình & AI' để mở khóa Bộ Não Tự Chủ đa bước, Phiên dịch Cabin 2 chiều, Thư ký Họp AI và Soạn thảo tự động nhé!"
+        val reply = "Em nghe rõ sếp nói: \"$trimmed\". Sếp muốn em ghi nhớ điều này, tìm kiếm thêm thông tin, hay thảo luận sâu hơn với não bộ Gemini AI nào?"
         recordTurn(trimmed, reply)
-        return SkillResult(true, reply, MascotMood.IDLE)
+        return SkillResult(true, reply, MascotMood.HAPPY)
+    }
+
+    /**
+     * Lumi CHỦ ĐỘNG nghĩ ra một câu hỏi/lời bắt chuyện thông minh để hỏi ngược lại sếp!
+     */
+    suspend fun generateProactiveStarter(
+        ambientLux: Float,
+        batteryTempC: Float
+    ): String {
+        val cal = Calendar.getInstance()
+        val hour = cal.get(Calendar.HOUR_OF_DAY)
+        val period = when (hour) {
+            in 5..10 -> "Buổi sáng ($hour giờ)"
+            in 11..13 -> "Buổi trưa ($hour giờ)"
+            in 14..17 -> "Buổi chiều ($hour giờ)"
+            in 18..21 -> "Buổi tối ($hour giờ)"
+            else -> "Đêm khuya ($hour giờ)"
+        }
+
+        val notes = notesProvider()
+        val memories = personalMemoriesProvider()
+
+        if (geminiClient != null) {
+            val aiStarter = geminiClient.generateProactiveQuestion(
+                timeContext = period,
+                personalMemories = memories,
+                savedNotes = notes,
+                recentHistory = recentHistory,
+                previousStarters = recentProactiveStarters,
+                ambientLux = ambientLux,
+                batteryTempC = batteryTempC
+            )
+            if (aiStarter.isSuccess) {
+                val question = aiStarter.getOrThrow().trim()
+                if (question.isNotBlank()) {
+                    recordProactive(question)
+                    return question
+                }
+            }
+        }
+
+        // Kho câu hỏi chủ động thông minh ngoại tuyến theo ngữ cảnh thời gian + ghi chú + ký ức
+        val candidates = mutableListOf<String>()
+        if (notes.isNotEmpty()) {
+            val latestNote = notes.first().take(60)
+            candidates.add("Sếp ơi, lúc trước sếp có ghi chú \"$latestNote\" — việc này tiến triển tới đâu rồi, có cần em nhắc lịch giúp không ạ?")
+        }
+        if (memories.isEmpty()) {
+            candidates.add("À sếp ơi, em muốn hiểu sếp hơn để hỗ trợ chuẩn gu — sếp thích em gọi sếp bằng tên gì và lĩnh vực sếp đang quan tâm nhất tuần này là gì ạ?")
+        }
+        when (hour) {
+            in 5..10 -> {
+                candidates.add("Chào buổi sáng sếp! Hôm nay có 1 đầu việc nào quan trọng nhất mà sếp muốn em giúp giải quyết gọn trong sáng nay không?")
+                candidates.add("Sếp đã uống cà phê hay ăn sáng chưa ạ? Nếu cần em soạn lịch trình ưu tiên cho hôm nay thì cứ nói với em nhé!")
+            }
+            in 11..13 -> {
+                candidates.add("Đến giờ trưa rồi sếp ơi! Sáng nay công việc có suôn sẻ không, trưa nay sếp định ăn món gì để em gợi ý giúp nè?")
+            }
+            in 14..17 -> {
+                candidates.add("Buổi chiều dễ hụt năng lượng lắm đó sếp! Sếp có muốn em bật phiên tập trung 25 phút hay trò chuyện chút cho tỉnh táo không?")
+            }
+            in 18..21 -> {
+                candidates.add("Tối rồi sếp ơi, hôm nay có chuyện gì vui hoặc đáng nhớ không kể em nghe với? Em đang sẵn sàng lắng nghe đây!")
+                candidates.add("Buổi tối bên gia đình thế nào rồi sếp? Có cần em kiểm tra định vị máy con hay gợi ý trò chơi đố vui cho bé tối nay không ạ?")
+            }
+            else -> {
+                candidates.add("Khuya rồi mà sếp vẫn còn thức thế! Đang còn việc gấp cần em phụ gánh hay sếp khó ngủ cần tâm sự chút không?")
+            }
+        }
+        if (ambientLux < 15f) {
+            candidates.add("Xung quanh sếp đang khá tối rồi nè, sếp nhớ bảo vệ mắt nhé! Sếp có muốn em bật đèn pin hay chuyển sang nói chuyện rảnh tay không?")
+        }
+
+        val fresh = candidates.filterNot { it in recentProactiveStarters }
+        val chosen = (fresh.ifEmpty { candidates }).random()
+        recordProactive(chosen)
+        return chosen
+    }
+
+    private fun recordProactive(question: String) {
+        recentProactiveStarters.add(question)
+        while (recentProactiveStarters.size > 8) recentProactiveStarters.removeAt(0)
+        recentHistory.add(MemoryTurn(isUser = false, text = question))
+        while (recentHistory.size > 12) recentHistory.removeAt(0)
     }
 
     private suspend fun executeOffline(context: Context, input: String): SkillResult? {
@@ -154,17 +250,17 @@ class MascotBrain(
         return when {
             lower.contains("mấy giờ") || lower.contains("giờ rồi") -> {
                 val timeStr = SimpleDateFormat("HH:mm", viLocale).format(Date())
-                SkillResult(true, "Bây giờ là $timeStr thưa sếp!", MascotMood.HAPPY)
+                SkillResult(true, "Bây giờ là $timeStr thưa sếp! Sếp có lịch hẹn nào sắp tới cần em đặt nhắc không ạ?", MascotMood.HAPPY)
             }
             lower.contains("hôm nay") && (lower.contains("ngày") || lower.contains("thứ")) -> {
                 val dateStr = SimpleDateFormat("EEEE, 'ngày' dd/MM/yyyy", viLocale).format(Date())
-                SkillResult(true, "Hôm nay là $dateStr.", MascotMood.HAPPY)
+                SkillResult(true, "Hôm nay là $dateStr. Sếp đã có kế hoạch gì đặc biệt cho hôm nay chưa?", MascotMood.HAPPY)
             }
             lower.contains("xin chào") || lower == "chào" || lower.contains("hello") || lower.contains("chào lumi") -> {
-                SkillResult(true, "Chào sếp! Em đang ngồi tại bàn làm việc sẵn sàng nhận nhiệm vụ đa bước, phiên dịch cabin, tóm tắt họp và bảo vệ gia đình!", MascotMood.HAPPY)
+                SkillResult(true, "Chào sếp! Em nhớ sếp quá nè! Hôm nay tâm trạng sếp thế nào, có việc gì muốn em xử lý trước không ạ?", MascotMood.HAPPY)
             }
             lower.contains("cảm ơn") || lower.contains("tuyệt quá") || lower.contains("giỏi quá") -> {
-                SkillResult(true, "Cảm ơn sếp! Phục vụ sếp chu đáo là nhiệm vụ số 1 của Lumi 🎩💙", MascotMood.HAPPY)
+                SkillResult(true, "Hehe cảm ơn sếp khen nha! Tiếp theo sếp muốn em hỗ trợ việc gì nữa nào?", MascotMood.HAPPY)
             }
             else -> null
         }
@@ -173,7 +269,7 @@ class MascotBrain(
     private fun recordTurn(userText: String, assistantReply: String) {
         recentHistory.add(MemoryTurn(isUser = true, text = userText))
         recentHistory.add(MemoryTurn(isUser = false, text = assistantReply))
-        while (recentHistory.size > 10) {
+        while (recentHistory.size > 12) {
             recentHistory.removeAt(0)
         }
     }

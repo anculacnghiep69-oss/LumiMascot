@@ -102,6 +102,12 @@ class LumiPreferences(context: Context) {
             prefs.edit().putBoolean(KEY_CLAP_FINDER, value).commit()
         }
 
+    var proactiveChatEnabled: Boolean
+        get() = prefs.getBoolean(KEY_PROACTIVE_CHAT, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_PROACTIVE_CHAT, value).commit()
+        }
+
     var interpreterTargetLang: String
         get() = prefs.getString(KEY_INTERPRETER_LANG, "en").orEmpty()
         set(value) {
@@ -173,6 +179,7 @@ class LumiPreferences(context: Context) {
         private const val KEY_SCAM_SHIELD = "scam_shield_enabled"
         private const val KEY_SIXTH_SENSE = "sixth_sense_enabled"
         private const val KEY_CLAP_FINDER = "clap_finder_enabled"
+        private const val KEY_PROACTIVE_CHAT = "proactive_chat_enabled"
         private const val KEY_INTERPRETER_LANG = "interpreter_lang"
         private const val KEY_NOTES = "saved_notes_json"
         private const val KEY_PERSONAL_MEMORIES = "personal_memories_json"

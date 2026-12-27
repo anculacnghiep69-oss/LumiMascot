@@ -3,6 +3,8 @@ package com.lumimascot.app.voice
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -12,14 +14,19 @@ import com.lumimascot.app.model.MascotMood
 import com.lumimascot.app.model.MascotStateBus
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Quản lý giao tiếp giọng nói 2 chiều đa ngôn ngữ cho linh vật Lumi:
- * - TTS tiếng Việt biến đổi ngữ điệu theo [MascotMood]
- * - TTS đa ngôn ngữ [speakInLocale] cho Phiên dịch Cabin 2 chiều (Anh / Nhật / Hàn / Trung / Việt)
- * - STT qua Android SpeechRecognizer
+ * Quản lý giao tiếp giọng nói 2 chiều đa ngôn ngữ cho linh vật Lumi (v0.6):
+ * - TTS tiếng Việt biến đổi ngữ điệu theo [MascotMood] kèm callback [onDone] chính xác trên Main Thread
+ *   để kích hoạt vòng lặp Đàm thoại 2 chiều rảnh tay (Lumi nói xong -> tự mở micro nghe tiếp!).
+ * - TTS đa ngôn ngữ [speakInLocale] cho Phiên dịch Cabin 2 chiều.
+ * - STT qua Android SpeechRecognizer.
  */
 class VoiceManager(private val context: Context) {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val completionCallbacks = ConcurrentHashMap<String, () -> Unit>()
 
     private var tts: TextToSpeech? = null
     private var isTtsReady = false
@@ -40,11 +47,18 @@ class VoiceManager(private val context: Context) {
 
                     override fun onDone(utteranceId: String?) {
                         MascotStateBus.setSpeaking(false)
+                        if (utteranceId != null) {
+                            val cb = completionCallbacks.remove(utteranceId)
+                            if (cb != null) mainHandler.post { cb() }
+                        }
                     }
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
                         MascotStateBus.setSpeaking(false)
+                        if (utteranceId != null) {
+                            completionCallbacks.remove(utteranceId)
+                        }
                     }
                 })
                 isTtsReady = true
@@ -52,14 +66,25 @@ class VoiceManager(private val context: Context) {
         }
     }
 
-    fun speak(text: String, mood: MascotMood = MascotMood.HAPPY, enabled: Boolean = true) {
-        if (!enabled || !isTtsReady || text.isBlank()) return
+    fun speak(
+        text: String,
+        mood: MascotMood = MascotMood.HAPPY,
+        enabled: Boolean = true,
+        onDone: (() -> Unit)? = null
+    ) {
+        if (!enabled || !isTtsReady || text.isBlank()) {
+            if (onDone != null) mainHandler.post { onDone() }
+            return
+        }
 
         val cleanText = text
             .replace(Regex("""[*_`#\[\]]"""), " ")
             .replace(Regex("""\s+"""), " ")
             .trim()
-        if (cleanText.isEmpty()) return
+        if (cleanText.isEmpty()) {
+            if (onDone != null) mainHandler.post { onDone() }
+            return
+        }
 
         tts?.setLanguage(Locale("vi", "VN"))
         when (mood) {
@@ -82,19 +107,30 @@ class VoiceManager(private val context: Context) {
         }
 
         val utteranceId = "lumi_${UUID.randomUUID()}"
+        if (onDone != null) {
+            completionCallbacks[utteranceId] = onDone
+        }
         tts?.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
     }
 
-    /**
-     * Đọc giọng nói theo ngôn ngữ bất kỳ (Phiên dịch Cabin 2 chiều: Anh / Nhật / Hàn / Trung / Việt).
-     */
-    fun speakInLocale(text: String, locale: Locale, enabled: Boolean = true) {
-        if (!enabled || !isTtsReady || text.isBlank()) return
+    fun speakInLocale(
+        text: String,
+        locale: Locale,
+        enabled: Boolean = true,
+        onDone: (() -> Unit)? = null
+    ) {
+        if (!enabled || !isTtsReady || text.isBlank()) {
+            if (onDone != null) mainHandler.post { onDone() }
+            return
+        }
         val cleanText = text
             .replace(Regex("""[*_`#\[\]]"""), " ")
             .replace(Regex("""\s+"""), " ")
             .trim()
-        if (cleanText.isEmpty()) return
+        if (cleanText.isEmpty()) {
+            if (onDone != null) mainHandler.post { onDone() }
+            return
+        }
 
         val langRes = tts?.setLanguage(locale)
         if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
@@ -103,10 +139,14 @@ class VoiceManager(private val context: Context) {
         tts?.setPitch(1.04f)
         tts?.setSpeechRate(0.98f)
         val utteranceId = "lumi_interp_${UUID.randomUUID()}"
+        if (onDone != null) {
+            completionCallbacks[utteranceId] = onDone
+        }
         tts?.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
     }
 
     fun stopSpeaking() {
+        completionCallbacks.clear()
         tts?.stop()
         MascotStateBus.setSpeaking(false)
     }
@@ -147,8 +187,8 @@ class VoiceManager(private val context: Context) {
                     SpeechRecognizer.ERROR_AUDIO -> "Lỗi ghi âm micro."
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Bạn chưa cấp quyền Micro cho Lumi."
                     SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Cần kết nối mạng để nhận diện giọng nói."
-                    SpeechRecognizer.ERROR_NO_MATCH -> "Em chưa nghe rõ sếp nói gì, thử lại nhé!"
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Em chưa nghe thấy giọng nói nào."
+                    SpeechRecognizer.ERROR_NO_MATCH -> "NO_MATCH"
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "SPEECH_TIMEOUT"
                     else -> "Chưa nhận diện được giọng nói (mã $error)."
                 }
                 onError(friendly)
@@ -161,7 +201,7 @@ class VoiceManager(private val context: Context) {
                 if (spoken.isNotEmpty()) {
                     onFinalResult(spoken)
                 } else {
-                    onError("Em chưa nghe rõ câu lệnh, sếp nói lại nhé!")
+                    onError("NO_MATCH")
                 }
             }
 
@@ -197,6 +237,7 @@ class VoiceManager(private val context: Context) {
     }
 
     fun release() {
+        completionCallbacks.clear()
         stopListening()
         tts?.stop()
         tts?.shutdown()

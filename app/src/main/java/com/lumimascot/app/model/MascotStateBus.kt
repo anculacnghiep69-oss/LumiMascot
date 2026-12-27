@@ -44,6 +44,8 @@ data class MascotLiveState(
     val scamShieldEnabled: Boolean = true,
     val sixthSenseEnabled: Boolean = true,
     val clapFinderEnabled: Boolean = false,
+    val liveDialogueActive: Boolean = false,
+    val proactiveChatEnabled: Boolean = true,
     val interpreterActive: Boolean = false,
     val secretaryActive: Boolean = false,
     val geminiConnected: Boolean = false,
@@ -139,6 +141,14 @@ object MascotStateBus {
 
     fun setClapFinderEnabled(enabled: Boolean) {
         _state.update { it.copy(clapFinderEnabled = enabled) }
+    }
+
+    fun setLiveDialogueActive(active: Boolean) {
+        _state.update { it.copy(liveDialogueActive = active) }
+    }
+
+    fun setProactiveChatEnabled(enabled: Boolean) {
+        _state.update { it.copy(proactiveChatEnabled = enabled) }
     }
 
     fun setInterpreterActive(active: Boolean) {
