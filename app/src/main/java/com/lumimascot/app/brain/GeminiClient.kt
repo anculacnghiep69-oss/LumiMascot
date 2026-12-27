@@ -10,9 +10,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
-/**
- * Kết quả phân tích từ Gemini API (Function Calling hoặc trả lời tự nhiên).
- */
 sealed class GeminiDecision {
     data class CallSkill(
         val skillId: String,
@@ -23,10 +20,10 @@ sealed class GeminiDecision {
     data class Error(val message: String) : GeminiDecision()
 }
 
+data class MemoryTurn(val isUser: Boolean, val text: String)
+
 /**
- * Client gọi trực tiếp Gemini REST API hỗ trợ Function Calling.
- * Tự động chuyển danh sách [MascotSkill] thành `functionDeclarations` để Gemini
- * hiểu tiếng Việt tự nhiên và chọn đúng công cụ + tham số cần chạy.
+ * Client gọi trực tiếp Gemini REST API hỗ trợ Function Calling + Trí nhớ hội thoại + Ghi chú cá nhân.
  */
 class GeminiClient(
     private val apiKeyProvider: () -> String,
@@ -41,14 +38,16 @@ class GeminiClient(
 
     suspend fun decide(
         userText: String,
-        skills: List<MascotSkill>
+        skills: List<MascotSkill>,
+        recentHistory: List<MemoryTurn> = emptyList(),
+        savedNotes: List<String> = emptyList()
     ): GeminiDecision = withContext(Dispatchers.IO) {
         val apiKey = apiKeyProvider().trim()
         if (apiKey.isEmpty()) {
             return@withContext GeminiDecision.Error("NO_API_KEY")
         }
 
-        val payload = buildRequestBody(userText, skills)
+        val payload = buildRequestBody(userText, skills, recentHistory, savedNotes)
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
 
         val request = Request.Builder()
@@ -69,10 +68,14 @@ class GeminiClient(
         }
     }
 
-    private fun buildRequestBody(userText: String, skills: List<MascotSkill>): JSONObject {
+    private fun buildRequestBody(
+        userText: String,
+        skills: List<MascotSkill>,
+        recentHistory: List<MemoryTurn>,
+        savedNotes: List<String>
+    ): JSONObject {
         val functionDeclarations = JSONArray()
         for (skill in skills) {
-            // Gemini function name chỉ cho phép chữ, số, gạch dưới -> đổi '.' thành '__'
             val fnName = encodeSkillName(skill.id)
             val props = JSONObject()
             for ((paramName, paramDesc) in skill.parameterSchema) {
@@ -96,26 +99,42 @@ class GeminiClient(
             functionDeclarations.put(fnObj)
         }
 
+        val notesSection = if (savedNotes.isNotEmpty()) {
+            "\nTrí nhớ ghi chú hiện tại của người dùng:\n" + savedNotes.take(8).joinToString("\n") { "- $it" }
+        } else {
+            ""
+        }
+
         val systemInstruction = JSONObject().put(
             "parts",
             JSONArray().put(
                 JSONObject().put(
                     "text",
-                    "Bạn là Lumi, một linh vật trợ lý ảo thân thiện, thông minh sống trên màn hình điện thoại Android. " +
-                        "Hãy trả lời ngắn gọn, tự nhiên bằng tiếng Việt. " +
-                        "Nếu yêu cầu của người dùng khớp với một công cụ (function) có sẵn như nhắc việc, kiểm tra pin/máy, " +
-                        "bật định vị, hoặc liên hệ linh vật máy con, hãy ưu tiên gọi đúng công cụ đó với tham số chính xác."
+                    "Bạn là Lumi, một linh vật trợ lý ảo sống động, thông minh, ấm áp và hài hước đang sinh hoạt trên màn hình điện thoại Android. " +
+                        "Trả lời bằng tiếng Việt ngắn gọn (1-3 câu) để đọc thành tiếng nghe tự nhiên. " +
+                        "Nếu người dùng yêu cầu thực hiện bất kỳ hành động nào khớp với công cụ (đèn pin, mở ứng dụng, âm lượng, tập trung Pomodoro, " +
+                        "tìm kiếm/bản đồ, ghi chú, nhắc việc, kiểm tra pin/định vị, hoặc gọi linh vật máy con), HÃY GỌI ĐÚNG CÔNG CỤ ĐÓ.$notesSection"
                 )
             )
         )
 
-        val userContent = JSONObject()
-            .put("role", "user")
-            .put("parts", JSONArray().put(JSONObject().put("text", userText)))
+        val contents = JSONArray()
+        for (turn in recentHistory.takeLast(6)) {
+            contents.put(
+                JSONObject()
+                    .put("role", if (turn.isUser) "user" else "model")
+                    .put("parts", JSONArray().put(JSONObject().put("text", turn.text)))
+            )
+        }
+        contents.put(
+            JSONObject()
+                .put("role", "user")
+                .put("parts", JSONArray().put(JSONObject().put("text", userText)))
+        )
 
         return JSONObject()
             .put("system_instruction", systemInstruction)
-            .put("contents", JSONArray().put(userContent))
+            .put("contents", contents)
             .put("tools", JSONArray().put(JSONObject().put("function_declarations", functionDeclarations)))
     }
 
@@ -129,7 +148,6 @@ class GeminiClient(
             ?.optJSONArray("parts")
             ?: return GeminiDecision.Error("Không tìm thấy nội dung phản hồi")
 
-        // Ưu tiên kiểm tra functionCall trước
         for (i in 0 until parts.length()) {
             val part = parts.getJSONObject(i)
             val fnCall = part.optJSONObject("functionCall")
@@ -147,7 +165,6 @@ class GeminiClient(
             }
         }
 
-        // Nếu không gọi tool thì trả về lời đáp tự nhiên
         val textBuilder = StringBuilder()
         for (i in 0 until parts.length()) {
             val text = parts.getJSONObject(i).optString("text")

@@ -5,40 +5,52 @@ import com.lumimascot.app.model.CommandStatus
 import com.lumimascot.app.model.MascotCommand
 import com.lumimascot.app.model.MascotCommandAck
 import com.lumimascot.app.model.MascotMood
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
- * Bộ não trung tâm của linh vật Lumi.
- *
- * Luồng xử lý:
- * 1. Nếu có cấu hình Gemini API Key -> Gọi [GeminiClient] với Function Calling để hiểu tiếng Việt tự nhiên
- *    và tự chọn đúng [MascotSkill] kèm tham số trích xuất.
- * 2. Nếu chưa có API Key hoặc mất mạng -> Tự động dự phòng sang bộ định tuyến từ khóa cục bộ (offline).
+ * Bộ não trung tâm của linh vật Lumi:
+ * - Hỗ trợ Gemini Function Calling kèm trí nhớ hội thoại + ghi chú cá nhân
+ * - Có bộ xử lý giao tiếp & câu lệnh tiếng Việt thông minh chạy ngay cả khi offline
  */
 class MascotBrain(
     val registry: SkillRegistry,
-    private val geminiClient: GeminiClient? = null
+    private val geminiClient: GeminiClient? = null,
+    private val notesProvider: () -> List<String> = { emptyList() }
 ) {
+    private val recentHistory = mutableListOf<MemoryTurn>()
 
     suspend fun handleUserInput(context: Context, userText: String): SkillResult {
         val trimmed = userText.trim()
         if (trimmed.isEmpty()) {
             return SkillResult(
                 success = true,
-                replyText = "Chào bạn! Mình là Lumi. Bạn cần mình nhắc việc, kiểm tra máy, hay liên hệ linh vật gia đình nào?",
+                replyText = "Chào bạn! Mình là Lumi. Bạn thử bấm micro nói \"Bật đèn pin\", \"Tập trung 25 phút\" hoặc \"Mở YouTube\" xem nhé!",
                 mood = MascotMood.HAPPY
             )
         }
 
         // 1. Ưu tiên gọi Gemini Function Calling nếu có GeminiClient
         if (geminiClient != null) {
-            when (val decision = geminiClient.decide(trimmed, registry.listAll())) {
+            when (
+                val decision = geminiClient.decide(
+                    userText = trimmed,
+                    skills = registry.listAll(),
+                    recentHistory = recentHistory,
+                    savedNotes = notesProvider()
+                )
+            ) {
                 is GeminiDecision.CallSkill -> {
                     val skill = registry.getById(decision.skillId)
                     if (skill != null) {
-                        return skill.execute(context, trimmed, decision.args)
+                        val result = skill.execute(context, trimmed, decision.args)
+                        recordTurn(trimmed, result.replyText)
+                        return result
                     }
                 }
                 is GeminiDecision.DirectReply -> {
+                    recordTurn(trimmed, decision.text)
                     return SkillResult(
                         success = true,
                         replyText = decision.text,
@@ -47,15 +59,15 @@ class MascotBrain(
                     )
                 }
                 is GeminiDecision.Error -> {
-                    // Nếu chưa nhập API Key hoặc lỗi mạng -> rơi xuống bộ định tuyến cục bộ
                     if (decision.message != "NO_API_KEY") {
-                        val fallback = registry.matchByText(trimmed)
+                        val fallback = executeOffline(context, trimmed)
                         if (fallback != null) {
-                            return fallback.execute(context, trimmed)
+                            recordTurn(trimmed, fallback.replyText)
+                            return fallback
                         }
                         return SkillResult(
                             success = false,
-                            replyText = "Tạm thời mình chưa gọi được Gemini (${decision.message}). Bạn vẫn có thể dùng các lệnh cục bộ như nhắc việc, kiểm tra pin hoặc bật định vị nhé!",
+                            replyText = "Tạm thời mình chưa gọi được Gemini (${decision.message}). Bạn vẫn dùng được toàn bộ kỹ năng ngoại tuyến như đèn pin, mở ứng dụng, hẹn giờ, ghi chú nhé!",
                             mood = MascotMood.ALERT
                         )
                     }
@@ -63,18 +75,71 @@ class MascotBrain(
             }
         }
 
-        // 2. Dự phòng bộ định tuyến cục bộ (hoạt động cả khi offline)
-        val matchedSkill = registry.matchByText(trimmed)
-        if (matchedSkill != null) {
-            return matchedSkill.execute(context, trimmed)
+        // 2. Chế độ xử lý ngoại tuyến thông minh
+        val offlineResult = executeOffline(context, trimmed)
+        if (offlineResult != null) {
+            recordTurn(trimmed, offlineResult.replyText)
+            return offlineResult
         }
 
-        val available = registry.listAll().joinToString(", ") { it.displayName }
+        val reply = "Mình nghe bạn nói: \"$trimmed\". Bạn có thể nhờ mình bật đèn pin, mở YouTube, chỉnh âm lượng, đặt lịch nhắc, tập trung 25 phút, ghi chú, hoặc nhập Gemini API Key để trò chuyện sâu về mọi chủ đề nhé!"
+        recordTurn(trimmed, reply)
         return SkillResult(
             success = true,
-            replyText = "Mình nghe rồi: \"$trimmed\". Hiện tại mình đã sẵn sàng các kỹ năng: $available. (Mẹo: Nhập Gemini API Key trong Cài đặt để mình trò chuyện tự nhiên hơn nhé!)",
+            replyText = reply,
             mood = MascotMood.IDLE
         )
+    }
+
+    private suspend fun executeOffline(context: Context, input: String): SkillResult? {
+        // Ưu tiên khớp kỹ năng hành động thực tế
+        val matchedSkill = registry.matchByText(input)
+        if (matchedSkill != null) {
+            return matchedSkill.execute(context, input)
+        }
+
+        // Giao tiếp thân thiện cơ bản không cần API Key
+        val lower = input.lowercase()
+        val viLocale = Locale("vi", "VN")
+        return when {
+            lower.contains("mấy giờ") || lower.contains("giờ rồi") -> {
+                val timeStr = SimpleDateFormat("HH:mm", viLocale).format(Date())
+                SkillResult(true, "Bây giờ là $timeStr rồi nhé!", MascotMood.HAPPY)
+            }
+            lower.contains("hôm nay") && (lower.contains("ngày") || lower.contains("thứ")) -> {
+                val dateStr = SimpleDateFormat("EEEE, 'ngày' dd/MM/yyyy", viLocale).format(Date())
+                SkillResult(true, "Hôm nay là $dateStr.", MascotMood.HAPPY)
+            }
+            lower.contains("xin chào") || lower == "chào" || lower.contains("hello") || lower.contains("chào lumi") -> {
+                SkillResult(true, "Chào bạn! Mình là Lumi, trợ lý linh vật của bạn. Hôm nay mình giúp gì được cho bạn nào?", MascotMood.HAPPY)
+            }
+            lower.contains("bạn là ai") || lower.contains("tên gì") || lower.contains("làm được gì") -> {
+                SkillResult(
+                    true,
+                    "Mình là Lumi! Mình có thể nói chuyện bằng giọng nói, bật đèn pin, mở ứng dụng, chỉnh âm lượng, đếm ngược tập trung Pomodoro, ghi chú, nhắc việc, tìm đường và kết nối với linh vật trên máy con của bạn!",
+                    MascotMood.HAPPY
+                )
+            }
+            lower.contains("cảm ơn") || lower.contains("tuyệt quá") || lower.contains("giỏi quá") -> {
+                SkillResult(true, "Hehe, không có gì đâu! Được giúp bạn là niềm vui của Lumi mà 💙", MascotMood.HAPPY)
+            }
+            lower.contains("kể chuyện") || lower.contains("buồn quá") || lower.contains("chán quá") -> {
+                SkillResult(
+                    true,
+                    "Để mình kể một câu chuyện ngắn nhé: Có một chú robot nhỏ suốt ngày canh điện thoại cho chủ nhân, chỉ mong chủ nhân nhớ uống nước và mỉm cười mỗi ngày — đó chính là Lumi đây! Cố lên nhé!",
+                    MascotMood.HAPPY
+                )
+            }
+            else -> null
+        }
+    }
+
+    private fun recordTurn(userText: String, assistantReply: String) {
+        recentHistory.add(MemoryTurn(isUser = true, text = userText))
+        recentHistory.add(MemoryTurn(isUser = false, text = assistantReply))
+        while (recentHistory.size > 10) {
+            recentHistory.removeAt(0)
+        }
     }
 
     /**

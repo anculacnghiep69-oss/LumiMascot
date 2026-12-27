@@ -2,10 +2,11 @@ package com.lumimascot.app.data
 
 import android.content.Context
 import com.lumimascot.app.model.FamilyRole
+import org.json.JSONArray
 
 /**
- * Lưu cấu hình cục bộ (Gemini API Key, địa chỉ Family Relay Server, thông tin thiết bị).
- * API Key chỉ lưu trên thiết bị người dùng, không hardcode trong mã nguồn.
+ * Lưu cấu hình cục bộ, trí nhớ ghi chú và chỉ số thân thiết của Lumi.
+ * Dữ liệu chỉ lưu trên thiết bị người dùng, không hardcode bí mật trong mã nguồn.
  */
 class LumiPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("lumi_mascot_prefs", Context.MODE_PRIVATE)
@@ -14,6 +15,10 @@ class LumiPreferences(context: Context) {
         get() = prefs.getString(KEY_GEMINI_API, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_GEMINI_API, value.trim()).apply()
 
+    var voiceReplyEnabled: Boolean
+        get() = prefs.getBoolean(KEY_VOICE_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_VOICE_ENABLED, value).apply()
+
     var backendUrl: String
         get() = prefs.getString(KEY_BACKEND_URL, "http://10.0.2.2:8080").orEmpty()
         set(value) = prefs.edit().putString(KEY_BACKEND_URL, value.trim().trimEnd('/')).apply()
@@ -21,6 +26,10 @@ class LumiPreferences(context: Context) {
     var familyId: String
         get() = prefs.getString(KEY_FAMILY_ID, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_FAMILY_ID, value.trim()).apply()
+
+    var inviteCode: String
+        get() = prefs.getString(KEY_INVITE_CODE, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_INVITE_CODE, value.trim().uppercase()).apply()
 
     var deviceId: String
         get() = prefs.getString(KEY_DEVICE_ID, "dev_parent_01").orEmpty()
@@ -34,12 +43,46 @@ class LumiPreferences(context: Context) {
         get() = if (prefs.getString(KEY_ROLE, "PARENT") == "CHILD") FamilyRole.CHILD else FamilyRole.PARENT
         set(value) = prefs.edit().putString(KEY_ROLE, value.name).apply()
 
+    var affectionScore: Int
+        get() = prefs.getInt(KEY_AFFECTION, 10)
+        set(value) = prefs.edit().putInt(KEY_AFFECTION, value).apply()
+
+    fun getNotes(): List<String> {
+        val raw = prefs.getString(KEY_NOTES, "[]").orEmpty()
+        return try {
+            val arr = JSONArray(raw)
+            List(arr.length()) { idx -> arr.optString(idx) }.filter { it.isNotBlank() }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun addNote(note: String): List<String> {
+        val updated = (listOf(note.trim()) + getNotes()).take(30)
+        saveNotes(updated)
+        return updated
+    }
+
+    fun clearNotes() {
+        saveNotes(emptyList())
+    }
+
+    private fun saveNotes(notes: List<String>) {
+        val arr = JSONArray()
+        notes.forEach { arr.put(it) }
+        prefs.edit().putString(KEY_NOTES, arr.toString()).apply()
+    }
+
     companion object {
         private const val KEY_GEMINI_API = "gemini_api_key"
+        private const val KEY_VOICE_ENABLED = "voice_reply_enabled"
         private const val KEY_BACKEND_URL = "backend_url"
         private const val KEY_FAMILY_ID = "family_id"
+        private const val KEY_INVITE_CODE = "invite_code"
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_CHILD_DEVICE_ID = "child_device_id"
         private const val KEY_ROLE = "family_role"
+        private const val KEY_AFFECTION = "affection_score"
+        private const val KEY_NOTES = "saved_notes_json"
     }
 }

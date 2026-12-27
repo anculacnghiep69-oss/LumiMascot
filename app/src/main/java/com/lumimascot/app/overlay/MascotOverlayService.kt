@@ -15,12 +15,20 @@ import android.view.WindowManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -31,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationCompat
@@ -47,14 +56,17 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.lumimascot.app.MainActivity
 import com.lumimascot.app.model.MascotMood
+import com.lumimascot.app.model.MascotStateBus
+import com.lumimascot.app.skills.FlashlightSkill
 import com.lumimascot.app.ui.components.MascotAvatar
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 /**
- * ForegroundService hiển thị linh vật Lumi nổi trên mọi ứng dụng Android.
- * Hỗ trợ:
- * - Kéo thả linh vật tự do khắp màn hình
- * - Chạm vào linh vật để hiện bong bóng lời chào / mở lại bảng điều khiển
+ * ForegroundService hiển thị linh vật Lumi "sinh hoạt" sống động trên mọi ứng dụng Android:
+ * - Đồng bộ trạng thái cảm xúc, lời nói và đồng hồ Pomodoro trực tiếp qua [MascotStateBus]
+ * - Vòng đời tự sinh hoạt (tự buồn ngủ nếu lâu không chạm, tự nhún nhẹ vui vẻ, nhắc uống nước)
+ * - Thanh công cụ mini nổi khi chạm: 🎙️ Nói chuyện, 🔦 Bật/tắt đèn pin ngay, 💙 Vuốt ve, 🏠 Mở App
  */
 class MascotOverlayService : Service() {
 
@@ -69,6 +81,7 @@ class MascotOverlayService : Service() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         startForeground(NOTIFICATION_ID, createForegroundNotification())
+        MascotStateBus.setOverlayActive(true)
         attachMascotOverlay()
     }
 
@@ -97,8 +110,8 @@ class MascotOverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 40
-            y = 260
+            x = 36
+            y = 240
         }
 
         val view = ComposeView(this).apply {
@@ -106,11 +119,30 @@ class MascotOverlayService : Service() {
             setViewTreeViewModelStoreOwner(owner)
             setViewTreeSavedStateRegistryOwner(owner)
             setContent {
-                FloatingMascotBubble(
+                FloatingMascotStage(
                     onDrag = { dx, dy ->
                         windowParams.x += dx.roundToInt()
                         windowParams.y += dy.roundToInt()
                         overlayView?.let { windowManager.updateViewLayout(it, windowParams) }
+                    },
+                    onQuickVoice = {
+                        val voiceIntent = Intent(this@MascotOverlayService, MainActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            putExtra(MainActivity.EXTRA_AUTO_LISTEN, true)
+                        }
+                        startActivity(voiceIntent)
+                    },
+                    onToggleFlashlight = {
+                        val nextOn = !MascotStateBus.state.value.isFlashlightOn
+                        val res = FlashlightSkill.setTorch(this@MascotOverlayService, nextOn)
+                        if (res.isSuccess) {
+                            MascotStateBus.updateMood(
+                                MascotMood.HAPPY,
+                                if (nextOn) "Đã BẬT đèn pin 🔦" else "Đã TẮT đèn pin ✨"
+                            )
+                        } else {
+                            MascotStateBus.updateMood(MascotMood.ALERT, "Máy này không hỗ trợ đèn flash")
+                        }
                     },
                     onOpenDashboard = {
                         val openIntent = Intent(this@MascotOverlayService, MainActivity::class.java).apply {
@@ -128,6 +160,7 @@ class MascotOverlayService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        MascotStateBus.setOverlayActive(false)
         overlayView?.let {
             windowManager.removeView(it)
             overlayView = null
@@ -160,7 +193,7 @@ class MascotOverlayService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("Lumi đang sinh hoạt trên màn hình")
-            .setContentText("Chạm để mở bảng điều khiển trợ lý LumiMascot")
+            .setContentText("Chạm vào Lumi để nói chuyện, bật đèn pin hoặc mở trợ lý")
             .setContentIntent(openAppIntent)
             .setOngoing(true)
             .build()
@@ -173,12 +206,38 @@ class MascotOverlayService : Service() {
 }
 
 @Composable
-private fun FloatingMascotBubble(
+private fun FloatingMascotStage(
     onDrag: (dx: Float, dy: Float) -> Unit,
+    onQuickVoice: () -> Unit,
+    onToggleFlashlight: () -> Unit,
     onOpenDashboard: () -> Unit
 ) {
-    var mood by remember { mutableStateOf(MascotMood.IDLE) }
-    var showTip by remember { mutableStateOf(true) }
+    val liveState by MascotStateBus.state.collectAsState()
+    var showQuickDock by remember { mutableStateOf(false) }
+    var showBubble by remember { mutableStateOf(true) }
+    var lastTouchedAt by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    // Vòng đời tự "sinh hoạt": lâu không chạm thì ngáp ngủ, thỉnh thoảng nhắc nhẹ
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(15_000L)
+            val idleMs = System.currentTimeMillis() - lastTouchedAt
+            val current = MascotStateBus.state.value
+            if (!current.isListening && !current.isSpeaking && current.focusRemainingSeconds == 0) {
+                if (idleMs > 45_000L && current.mood != MascotMood.SLEEPY) {
+                    MascotStateBus.updateMood(MascotMood.SLEEPY, "Ngáp... chạm vào mình chơi đi 😴")
+                    showBubble = true
+                } else if (idleMs in 15_000L..44_999L) {
+                    showBubble = false
+                }
+            }
+        }
+    }
+
+    // Tự hiện bong bóng khi Lumi đang nói, đang nghe hoặc vừa cập nhật lời thoại
+    LaunchedEffect(liveState.bubbleText, liveState.isListening, liveState.isSpeaking) {
+        showBubble = true
+    }
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -186,38 +245,110 @@ private fun FloatingMascotBubble(
             .pointerInput(Unit) {
                 detectDragGestures { change, dragAmount ->
                     change.consume()
+                    lastTouchedAt = System.currentTimeMillis()
                     onDrag(dragAmount.x, dragAmount.y)
                 }
             }
     ) {
-        if (showTip) {
+        // Đồng hồ đếm ngược Pomodoro nổi ngay trên đầu Lumi
+        if (liveState.focusRemainingSeconds > 0) {
+            val mins = liveState.focusRemainingSeconds / 60
+            val secs = liveState.focusRemainingSeconds % 60
             Text(
-                text = "Chào bạn! Chạm mở Lumi ✨",
+                text = String.format("🔥 %02d:%02d", mins, secs),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                modifier = Modifier
+                    .shadow(4.dp, RoundedCornerShape(14.dp))
+                    .background(Color(0xFF4F46E5), RoundedCornerShape(14.dp))
+                    .clickable { onOpenDashboard() }
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+        }
+
+        // Bong bóng lời thoại của Lumi
+        if (showBubble && liveState.bubbleText.isNotBlank()) {
+            Text(
+                text = liveState.bubbleText,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
                 color = Color(0xFF0F172A),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .shadow(4.dp, RoundedCornerShape(12.dp))
-                    .background(Color.White.copy(alpha = 0.95f), RoundedCornerShape(12.dp))
-                    .clickable { onOpenDashboard() }
-                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                    .widthIn(max = 190.dp)
+                    .shadow(4.dp, RoundedCornerShape(14.dp))
+                    .background(Color.White.copy(alpha = 0.96f), RoundedCornerShape(14.dp))
+                    .clickable { showBubble = false }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
             )
+            Spacer(modifier = Modifier.height(4.dp))
         }
 
+        // Linh vật Lumi
         MascotAvatar(
-            mood = mood,
-            size = 76.dp,
+            mood = liveState.mood,
+            size = 80.dp,
+            isListening = liveState.isListening,
+            isSpeaking = liveState.isSpeaking,
             modifier = Modifier.clickable {
-                mood = if (mood == MascotMood.HAPPY) MascotMood.IDLE else MascotMood.HAPPY
-                showTip = !showTip
+                lastTouchedAt = System.currentTimeMillis()
+                showQuickDock = !showQuickDock
+                if (liveState.mood == MascotMood.SLEEPY) {
+                    MascotStateBus.updateMood(MascotMood.HAPPY, "Dậy rồi đây! Bạn cần mình giúp gì nào? ✨")
+                }
             }
         )
+
+        // Thanh hành động nhanh nổi ngay dưới chân Lumi
+        if (showQuickDock) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .shadow(6.dp, RoundedCornerShape(20.dp))
+                    .background(Color(0xFF0F172A).copy(alpha = 0.92f), RoundedCornerShape(20.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                OverlayMiniAction(label = "🎙️ Nói") {
+                    lastTouchedAt = System.currentTimeMillis()
+                    showQuickDock = false
+                    onQuickVoice()
+                }
+                OverlayMiniAction(label = if (liveState.isFlashlightOn) "🔦 Tắt" else "🔦 Đèn") {
+                    lastTouchedAt = System.currentTimeMillis()
+                    onToggleFlashlight()
+                }
+                OverlayMiniAction(label = "💙 Vuốt") {
+                    lastTouchedAt = System.currentTimeMillis()
+                    MascotStateBus.petMascot()
+                }
+                OverlayMiniAction(label = "🏠 Mở") {
+                    lastTouchedAt = System.currentTimeMillis()
+                    showQuickDock = false
+                    onOpenDashboard()
+                }
+            }
+        }
     }
 }
 
-/**
- * LifecycleOwner tối giản cho phép chạy Jetpack Compose bên trong Android Service Overlay.
- */
+@Composable
+private fun OverlayMiniAction(label: String, onClick: () -> Unit) {
+    Text(
+        text = label,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = Color.White,
+        modifier = Modifier
+            .background(Color(0xFF334155), RoundedCornerShape(12.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+    )
+}
+
 private class OverlayLifecycleOwner : LifecycleOwner, ViewModelStoreOwner, SavedStateRegistryOwner {
     private val lifecycleRegistry = LifecycleRegistry(this)
     private val savedStateRegistryController = SavedStateRegistryController.create(this)

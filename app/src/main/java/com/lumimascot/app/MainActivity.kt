@@ -11,32 +11,56 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.FamilyRestroom
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +68,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -55,54 +80,107 @@ import com.lumimascot.app.brain.GeminiClient
 import com.lumimascot.app.brain.MascotBrain
 import com.lumimascot.app.brain.SkillRegistry
 import com.lumimascot.app.data.LumiPreferences
+import com.lumimascot.app.model.FamilyRole
 import com.lumimascot.app.model.MascotMood
+import com.lumimascot.app.model.MascotStateBus
 import com.lumimascot.app.network.FamilyRelayClient
 import com.lumimascot.app.overlay.MascotOverlayService
+import com.lumimascot.app.skills.AppLauncherSkill
 import com.lumimascot.app.skills.DeviceStatusSkill
 import com.lumimascot.app.skills.EnsureLocationSkill
 import com.lumimascot.app.skills.FamilyPingSkill
+import com.lumimascot.app.skills.FlashlightSkill
+import com.lumimascot.app.skills.FocusTimerSkill
+import com.lumimascot.app.skills.QuickNoteSkill
 import com.lumimascot.app.skills.ReminderSkill
+import com.lumimascot.app.skills.VolumeControlSkill
+import com.lumimascot.app.skills.WebSearchSkill
 import com.lumimascot.app.ui.components.MascotAvatar
 import com.lumimascot.app.ui.theme.LumiMascotTheme
+import com.lumimascot.app.voice.VoiceManager
 import kotlinx.coroutines.launch
 
 data class ChatBubble(val isUser: Boolean, val text: String)
+
+data class SkillShowcaseItem(
+    val emoji: String,
+    val title: String,
+    val subtitle: String,
+    val sampleCommand: String
+)
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var prefs: LumiPreferences
     private lateinit var relayClient: FamilyRelayClient
+    private lateinit var voiceManager: VoiceManager
+    private lateinit var brain: MascotBrain
 
-    private val notificationPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { /* Cập nhật trạng thái tự động khi người dùng quay lại */ }
+    private val voiceEnabledState = mutableStateOf(true)
+    private val partialSpeechState = mutableStateOf("")
+    private val relayStatusState = mutableStateOf("Chưa kết nối Family Relay (đang dùng chế độ mô phỏng cục bộ)")
+    private val relayConnectedState = mutableStateOf(false)
+    private val liveMessages = mutableStateListOf<ChatBubble>()
+
+    private var pendingStartListeningAfterPermission = false
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val micGranted = grants[Manifest.permission.RECORD_AUDIO] == true
+        if (micGranted && pendingStartListeningAfterPermission) {
+            pendingStartListeningAfterPermission = false
+            startVoiceCapture()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         prefs = LumiPreferences(this)
+        voiceEnabledState.value = prefs.voiceReplyEnabled
+        MascotStateBus.restoreAffection(prefs.affectionScore)
 
+        voiceManager = VoiceManager(this)
+
+        // Xin quyền thông báo trên Android 13+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            permissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
         }
 
         val registry = SkillRegistry().apply {
+            register(FlashlightSkill())
+            register(AppLauncherSkill())
+            register(VolumeControlSkill())
+            register(
+                FocusTimerSkill(scope = lifecycleScope) { finishedTask ->
+                    val score = MascotStateBus.petMascot()
+                    prefs.affectionScore = score
+                    val msg = "Chúc mừng bạn đã hoàn thành phiên $finishedTask! Nghỉ giải lao chút nhé!"
+                    liveMessages.add(ChatBubble(isUser = false, text = "🎉 $msg"))
+                    voiceManager.speak(msg, MascotMood.HAPPY, voiceEnabledState.value)
+                }
+            )
+            register(WebSearchSkill())
+            register(QuickNoteSkill(prefs))
             register(ReminderSkill())
             register(DeviceStatusSkill())
             register(EnsureLocationSkill())
         }
 
         val geminiClient = GeminiClient(apiKeyProvider = { prefs.geminiApiKey })
-        val brain = MascotBrain(registry = registry, geminiClient = geminiClient)
+        brain = MascotBrain(
+            registry = registry,
+            geminiClient = geminiClient,
+            notesProvider = { prefs.getNotes() }
+        )
 
-        val relayStatusState = mutableStateOf("Chưa kết nối Family Relay (đang dùng chế độ mô phỏng cục bộ)")
-        val relayConnectedState = mutableStateOf(false)
-        val liveMessages = mutableStateListOf(
+        liveMessages.add(
             ChatBubble(
                 isUser = false,
-                text = "Xin chào! Mình là Lumi — linh vật trợ lý của bạn. Bạn có thể thả mình ra màn hình, nhập Gemini API Key hoặc kết nối Family Relay trong mục Cài đặt nhé!"
+                text = "Xin chào! Mình là Lumi phiên bản 2.0 ✨ Giờ mình đã có thể nghe và nói tiếng Việt, bật đèn pin, mở ứng dụng, chỉnh âm lượng, đếm giờ Pomodoro, ghi nhớ sổ tay và kết nối linh vật gia đình! Bạn bấm nút Micro để nói chuyện thử nhé!"
             )
         )
 
@@ -113,25 +191,21 @@ class MainActivity : ComponentActivity() {
                 relayStatusState.value = msg
             },
             onIncomingCommand = { cmd ->
-                liveMessages.add(
-                    ChatBubble(
-                        isUser = false,
-                        text = "[Linh vật gia đình] Nhận lệnh '${cmd.skillId}' từ ${cmd.fromDeviceId}..."
-                    )
-                )
-                brain.handleRemoteCommand(this, cmd, prefs.deviceId)
+                val incomingNotice = "[Linh vật gia đình] Nhận lệnh '${cmd.skillId}' từ ${cmd.fromDeviceId}..."
+                liveMessages.add(ChatBubble(isUser = false, text = incomingNotice))
+                val ack = brain.handleRemoteCommand(this, cmd, prefs.deviceId)
+                MascotStateBus.updateMood(MascotMood.ALERT, ack.message)
+                voiceManager.speak(ack.message, MascotMood.ALERT, voiceEnabledState.value)
+                ack
             },
             onAckReceived = { ack ->
-                liveMessages.add(
-                    ChatBubble(
-                        isUser = false,
-                        text = "[Phản hồi từ ${ack.fromDeviceId}] (${ack.status}): ${ack.message}"
-                    )
-                )
+                val ackText = "[Phản hồi từ ${ack.fromDeviceId}] (${ack.status}): ${ack.message}"
+                liveMessages.add(ChatBubble(isUser = false, text = ackText))
+                MascotStateBus.updateMood(MascotMood.HAPPY, ack.message)
+                voiceManager.speak(ack.message, MascotMood.HAPPY, voiceEnabledState.value)
             }
         )
 
-        // FamilyPingSkill ưu tiên gửi qua FamilyRelayClient thật nếu đã kết nối; nếu chưa thì mô phỏng cục bộ
         registry.register(
             FamilyPingSkill { command ->
                 val targetCmd = command.copy(
@@ -147,37 +221,114 @@ class MainActivity : ComponentActivity() {
                         command = targetCmd,
                         currentDeviceId = targetCmd.toDeviceId
                     )
-                    "[Mô phỏng cục bộ] Đã gửi lệnh [${targetCmd.commandId}] tới ${targetCmd.toDeviceId} → Phản hồi [${simulatedAck.status}]: ${simulatedAck.message}"
+                    "[Mô phỏng cục bộ] Đã gửi lệnh tới máy con → Phản hồi: ${simulatedAck.message}"
                 }
             }
         )
 
         setContent {
             LumiMascotTheme {
-                LumiDashboardScreen(
-                    brain = brain,
+                LumiAppRoot(
                     prefs = prefs,
+                    relayClient = relayClient,
                     messages = liveMessages,
+                    partialSpeech = partialSpeechState.value,
+                    voiceEnabled = voiceEnabledState.value,
                     relayConnected = relayConnectedState.value,
                     relayStatus = relayStatusState.value,
-                    onConnectRelay = {
-                        relayClient.connect(prefs.backendUrl, prefs.familyId, prefs.deviceId)
+                    onSendCommand = { executeUserCommand(it) },
+                    onMicClick = { toggleVoiceListening() },
+                    onToggleVoiceReply = { enabled ->
+                        voiceEnabledState.value = enabled
+                        prefs.voiceReplyEnabled = enabled
+                        if (!enabled) voiceManager.stopSpeaking()
                     },
-                    onDisconnectRelay = { relayClient.disconnect() },
+                    onPetMascot = {
+                        val score = MascotStateBus.petMascot()
+                        prefs.affectionScore = score
+                        voiceManager.speak(
+                            MascotStateBus.state.value.bubbleText,
+                            MascotMood.HAPPY,
+                            voiceEnabledState.value
+                        )
+                    },
                     onToggleOverlay = { start ->
                         if (start) startMascotOverlay() else stopMascotOverlay()
                     },
-                    hasOverlayPermission = { Settings.canDrawOverlays(this) }
+                    hasOverlayPermission = { Settings.canDrawOverlays(this) },
+                    onConnectRelay = {
+                        relayClient.connect(prefs.backendUrl, prefs.familyId, prefs.deviceId)
+                    },
+                    onDisconnectRelay = { relayClient.disconnect() }
                 )
             }
         }
+
+        if (intent?.getBooleanExtra(EXTRA_AUTO_LISTEN, false) == true) {
+            toggleVoiceListening()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_AUTO_LISTEN, false)) {
+            toggleVoiceListening()
+        }
+    }
+
+    private fun executeUserCommand(text: String) {
+        val cleaned = text.trim()
+        if (cleaned.isEmpty()) return
+        liveMessages.add(ChatBubble(isUser = true, text = cleaned))
+        MascotStateBus.updateMood(MascotMood.WORKING, "Đang xử lý: $cleaned...")
+
+        lifecycleScope.launch {
+            val result = brain.handleUserInput(this@MainActivity, cleaned)
+            MascotStateBus.updateMood(result.mood, result.replyText)
+            liveMessages.add(ChatBubble(isUser = false, text = result.replyText))
+            voiceManager.speak(result.replyText, result.mood, voiceEnabledState.value)
+        }
+    }
+
+    private fun toggleVoiceListening() {
+        if (MascotStateBus.state.value.isListening) {
+            voiceManager.stopListening()
+            partialSpeechState.value = ""
+            return
+        }
+
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pendingStartListeningAfterPermission = true
+            permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+            return
+        }
+
+        startVoiceCapture()
+    }
+
+    private fun startVoiceCapture() {
+        partialSpeechState.value = "Đang nghe..."
+        voiceManager.startListening(
+            onPartialResult = { partial ->
+                partialSpeechState.value = partial
+                MascotStateBus.setBubble("🎙️ $partial")
+            },
+            onFinalResult = { spoken ->
+                partialSpeechState.value = ""
+                executeUserCommand(spoken)
+            },
+            onError = { errMsg ->
+                partialSpeechState.value = ""
+                MascotStateBus.updateMood(MascotMood.ALERT, errMsg)
+                liveMessages.add(ChatBubble(isUser = false, text = errMsg))
+            }
+        )
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        if (::relayClient.isInitialized) {
-            relayClient.disconnect()
-        }
+        if (::voiceManager.isInitialized) voiceManager.release()
+        if (::relayClient.isInitialized) relayClient.disconnect()
     }
 
     private fun startMascotOverlay() {
@@ -196,278 +347,633 @@ class MainActivity : ComponentActivity() {
     private fun stopMascotOverlay() {
         stopService(Intent(this, MascotOverlayService::class.java))
     }
+
+    companion object {
+        const val EXTRA_AUTO_LISTEN = "extra_auto_listen"
+    }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun LumiDashboardScreen(
-    brain: MascotBrain,
+private fun LumiAppRoot(
     prefs: LumiPreferences,
-    messages: MutableList<ChatBubble>,
+    relayClient: FamilyRelayClient,
+    messages: List<ChatBubble>,
+    partialSpeech: String,
+    voiceEnabled: Boolean,
     relayConnected: Boolean,
     relayStatus: String,
-    onConnectRelay: () -> Unit,
-    onDisconnectRelay: () -> Unit,
+    onSendCommand: (String) -> Unit,
+    onMicClick: () -> Unit,
+    onToggleVoiceReply: (Boolean) -> Unit,
+    onPetMascot: () -> Unit,
     onToggleOverlay: (Boolean) -> Unit,
-    hasOverlayPermission: () -> Boolean
+    hasOverlayPermission: () -> Boolean,
+    onConnectRelay: () -> Unit,
+    onDisconnectRelay: () -> Unit
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val scope = rememberCoroutineScope()
-
-    var currentMood by remember { mutableStateOf(MascotMood.HAPPY) }
-    var overlayRunning by remember { mutableStateOf(false) }
-    var showSettings by remember { mutableStateOf(false) }
-    var inputText by remember { mutableStateOf("") }
-
-    fun sendCommand(text: String) {
-        if (text.isBlank()) return
-        messages.add(ChatBubble(isUser = true, text = text))
-        currentMood = MascotMood.WORKING
-        scope.launch {
-            val result = brain.handleUserInput(context, text)
-            currentMood = result.mood
-            messages.add(ChatBubble(isUser = false, text = result.replyText))
-        }
-    }
-
-    if (showSettings) {
-        SettingsDialog(
-            prefs = prefs,
-            relayConnected = relayConnected,
-            onDismiss = { showSettings = false },
-            onSaveAndConnect = {
-                showSettings = false
-                if (prefs.familyId.isNotBlank()) onConnectRelay()
-            },
-            onDisconnect = {
-                onDisconnectRelay()
-                showSettings = false
-            }
-        )
-    }
+    var selectedTab by remember { mutableIntStateOf(0) }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background
+        containerColor = MaterialTheme.colorScheme.background,
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    icon = { Icon(Icons.Filled.SmartToy, contentDescription = "Lumi") },
+                    label = { Text("Trợ lý Lumi") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    icon = { Icon(Icons.Filled.AutoAwesome, contentDescription = "Kỹ năng") },
+                    label = { Text("10 Kỹ năng") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    icon = { Icon(Icons.Filled.FamilyRestroom, contentDescription = "Gia đình") },
+                    label = { Text("Gia đình & AI") }
+                )
+            }
+        }
     ) { padding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(16.dp)
         ) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        MascotAvatar(mood = currentMood, size = 80.dp)
-                        Column(modifier = Modifier.padding(start = 14.dp).weight(1f)) {
+            when (selectedTab) {
+                0 -> AssistantTab(
+                    messages = messages,
+                    partialSpeech = partialSpeech,
+                    voiceEnabled = voiceEnabled,
+                    onSendCommand = onSendCommand,
+                    onMicClick = onMicClick,
+                    onToggleVoiceReply = onToggleVoiceReply,
+                    onPetMascot = onPetMascot,
+                    onToggleOverlay = onToggleOverlay,
+                    hasOverlayPermission = hasOverlayPermission
+                )
+                1 -> SkillsShowcaseTab(
+                    onTrySkill = { command ->
+                        selectedTab = 0
+                        onSendCommand(command)
+                    }
+                )
+                2 -> FamilyAndAiSettingsTab(
+                    prefs = prefs,
+                    relayClient = relayClient,
+                    relayConnected = relayConnected,
+                    relayStatus = relayStatus,
+                    onConnectRelay = onConnectRelay,
+                    onDisconnectRelay = onDisconnectRelay,
+                    onCallChildMascot = {
+                        selectedTab = 0
+                        onSendCommand("Kết nối linh vật máy con kiểm tra định vị")
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AssistantTab(
+    messages: List<ChatBubble>,
+    partialSpeech: String,
+    voiceEnabled: Boolean,
+    onSendCommand: (String) -> Unit,
+    onMicClick: () -> Unit,
+    onToggleVoiceReply: (Boolean) -> Unit,
+    onPetMascot: () -> Unit,
+    onToggleOverlay: (Boolean) -> Unit,
+    hasOverlayPermission: () -> Boolean
+) {
+    val liveState by MascotStateBus.state.collectAsState()
+    val listState = rememberLazyListState()
+    var inputText by remember { mutableStateOf("") }
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.size - 1)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+    ) {
+        // Sân khấu tương tác linh vật Lumi
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    MascotAvatar(
+                        mood = liveState.mood,
+                        size = 92.dp,
+                        isListening = liveState.isListening,
+                        isSpeaking = liveState.isSpeaking,
+                        modifier = Modifier.clickable { onPetMascot() }
+                    )
+                    Column(
+                        modifier = Modifier
+                            .padding(start = 12.dp)
+                            .weight(1f)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Text(
-                                text = "LumiMascot AI",
+                                text = "Lumi v2.0",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 18.sp
                             )
+                            IconButton(onClick = { onToggleVoiceReply(!voiceEnabled) }) {
+                                Icon(
+                                    imageVector = if (voiceEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                                    contentDescription = "Bật/tắt giọng nói",
+                                    tint = if (voiceEnabled) MaterialTheme.colorScheme.primary else Color.Gray
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Tâm trạng: ${liveState.mood.labelVi}  •  ❤️ ${liveState.affectionScore}  •  ⚡ ${liveState.energyLevel}%",
+                            fontSize = 12.sp,
+                            color = Color(0xFF475569)
+                        )
+                        if (liveState.focusRemainingSeconds > 0) {
+                            val m = liveState.focusRemainingSeconds / 60
+                            val s = liveState.focusRemainingSeconds % 60
                             Text(
-                                text = "Tâm trạng: ${currentMood.labelVi}",
-                                color = Color(0xFF475569),
-                                fontSize = 13.sp
+                                text = String.format("🔥 Đang tập trung: %02d:%02d", m, s),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF4F46E5)
                             )
+                        } else {
                             Text(
-                                text = relayStatus,
-                                color = if (relayConnected) Color(0xFF15803D) else Color(0xFF64748B),
-                                fontSize = 11.sp
+                                text = "Chạm vào Lumi để vuốt ve nhé!",
+                                fontSize = 11.sp,
+                                color = Color(0xFF64748B)
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = {
-                                onToggleOverlay(true)
-                                if (hasOverlayPermission()) overlayRunning = true
-                            }
-                        ) {
-                            Text(if (overlayRunning) "Đang nổi" else "Thả ra màn hình")
-                        }
-                        if (overlayRunning) {
-                            OutlinedButton(
-                                onClick = {
-                                    onToggleOverlay(false)
-                                    overlayRunning = false
-                                }
-                            ) {
-                                Text("Thu về")
-                            }
-                        }
-                        OutlinedButton(onClick = { showSettings = true }) {
-                            Text("Cài đặt AI")
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            onToggleOverlay(true)
+                            if (hasOverlayPermission()) MascotStateBus.setOverlayActive(true)
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (liveState.overlayActive) "✨ Đang nổi" else "Thả ra màn hình")
+                    }
+                    if (liveState.overlayActive) {
+                        OutlinedButton(onClick = { onToggleOverlay(false) }) {
+                            Text("Thu về")
                         }
                     }
                 }
             }
+        }
 
-            Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-            Text(
-                text = "Thử nhanh kỹ năng (Skill Registry)",
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 13.sp,
-                color = Color(0xFF334155)
-            )
+        // Dải lệnh nhanh thử 1 chạm
+        val quickPrompts = listOf(
+            "🔦 Bật đèn pin" to "Bật đèn pin",
+            "🔥 Tập trung 25p" to "Tập trung 25 phút",
+            "📺 Mở YouTube" to "Mở YouTube",
+            "📝 Xem ghi chú" to "Xem ghi chú",
+            "🔋 Kiểm tra máy" to "Kiểm tra pin và định vị",
+            "👨‍👧 Gọi máy con" to "Kết nối linh vật máy con kiểm tra định vị"
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(quickPrompts) { (label, cmd) ->
+                AssistChip(
+                    onClick = { onSendCommand(cmd) },
+                    label = { Text(label, fontSize = 12.sp) }
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Dòng hội thoại
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(messages) { msg ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = if (msg.isUser) Arrangement.End else Arrangement.Start
+                ) {
+                    Text(
+                        text = msg.text,
+                        fontSize = 14.sp,
+                        color = if (msg.isUser) Color.White else Color(0xFF0F172A),
+                        modifier = Modifier
+                            .background(
+                                color = if (msg.isUser) MaterialTheme.colorScheme.primary else Color(0xFFE2E8F0),
+                                shape = RoundedCornerShape(16.dp)
+                            )
+                            .padding(horizontal = 13.dp, vertical = 9.dp)
+                    )
+                }
+            }
+        }
+
+        // Trạng thái nhận diện giọng nói trực tiếp
+        if (partialSpeech.isNotBlank()) {
             Spacer(modifier = Modifier.height(6.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+            Text(
+                text = "🎙️ $partialSpeech",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = Color(0xFF059669),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFFD1FAE5), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Thanh nhập chữ + Nút Micro giọng nói nổi bật
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(CircleShape)
+                    .background(if (liveState.isListening) Color(0xFF10B981) else MaterialTheme.colorScheme.primary)
+                    .clickable { onMicClick() }
             ) {
-                AssistChip(
-                    onClick = { sendCommand("Nhắc uống nước sau 1 phút") },
-                    label = { Text("Nhắc việc 1p") }
-                )
-                AssistChip(
-                    onClick = { sendCommand("Kiểm tra pin và định vị") },
-                    label = { Text("Kiểm tra máy") }
-                )
-                AssistChip(
-                    onClick = { sendCommand("Bật định vị GPS") },
-                    label = { Text("Bật định vị") }
-                )
-                AssistChip(
-                    onClick = { sendCommand("Kết nối linh vật máy con kiểm tra định vị") },
-                    label = { Text("Gọi linh vật máy con") }
+                Icon(
+                    imageVector = if (liveState.isListening) Icons.Filled.MicOff else Icons.Filled.Mic,
+                    contentDescription = "Nói chuyện với Lumi",
+                    tint = Color.White,
+                    modifier = Modifier.size(26.dp)
                 )
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedTextField(
+                value = inputText,
+                onValueChange = { inputText = it },
+                placeholder = { Text("Nói hoặc gõ lệnh cho Lumi...") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
 
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            IconButton(
+                onClick = {
+                    val toSend = inputText
+                    inputText = ""
+                    onSendCommand(toSend)
+                }
             ) {
-                items(messages) { msg ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = if (msg.isUser) Arrangement.End else Arrangement.Start
-                    ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Send,
+                    contentDescription = "Gửi",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SkillsShowcaseTab(onTrySkill: (String) -> Unit) {
+    val skills = remember {
+        listOf(
+            SkillShowcaseItem("🔦", "Bật / Tắt Đèn pin", "Điều khiển đèn flash trực tiếp bằng giọng nói hoặc ngay trên linh vật nổi", "Bật đèn pin"),
+            SkillShowcaseItem("📱", "Mở nhanh Ứng dụng", "Mở YouTube, Zalo, Google Maps, Camera, Cài đặt hoặc app bất kỳ", "Mở YouTube"),
+            SkillShowcaseItem("🔊", "Điều khiển Âm lượng", "Tăng, giảm, đặt mức vừa phải hoặc tắt tiếng loa điện thoại", "Tăng âm lượng"),
+            SkillShowcaseItem("🔥", "Tập trung Pomodoro", "Đếm ngược hiển thị ngay trên đầu linh vật nổi & chúc mừng bằng giọng nói", "Tập trung 25 phút"),
+            SkillShowcaseItem("🗺️", "Tìm kiếm & Chỉ đường", "Tìm địa điểm trên Google Maps, video YouTube hoặc tìm Google", "Tìm quán cà phê gần đây"),
+            SkillShowcaseItem("🧠", "Sổ tay & Trí nhớ", "Lưu ghi chú dài hạn và nhắc lại bất cứ khi nào bạn hỏi", "Ghi chú mua sữa và trái cây"),
+            SkillShowcaseItem("⏰", "Nhắc công việc", "Đặt báo thức nhắc việc chuẩn giờ qua hệ thống Android", "Nhắc uống nước sau 1 phút"),
+            SkillShowcaseItem("🔋", "Kiểm tra Tình trạng máy", "Báo cáo nhanh phần trăm pin và trạng thái định vị GPS", "Kiểm tra pin và định vị"),
+            SkillShowcaseItem("📍", "Bật định vị GPS", "Tự động bật ở chế độ Device Owner hoặc mở Cài đặt 1 chạm", "Bật định vị GPS"),
+            SkillShowcaseItem("👨‍👧", "Kết nối Linh vật Gia đình", "Gửi lệnh từ máy Phụ huynh sang máy Con theo thời gian thực", "Kết nối linh vật máy con kiểm tra định vị")
+        )
+    }
+
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        item {
+            Text(
+                text = "10 Kỹ năng của Lumi",
+                fontWeight = FontWeight.Bold,
+                fontSize = 20.sp
+            )
+            Text(
+                text = "Chạm vào bất kỳ thẻ nào bên dưới để Lumi thực thi và phản hồi bằng giọng nói ngay!",
+                fontSize = 13.sp,
+                color = Color(0xFF475569)
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+        }
+
+        items(skills) { item ->
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onTrySkill(item.sampleCommand) }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(14.dp)
+                ) {
+                    Text(text = item.emoji, fontSize = 28.sp)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(text = item.title, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text(text = item.subtitle, fontSize = 12.sp, color = Color(0xFF475569))
                         Text(
-                            text = msg.text,
-                            fontSize = 14.sp,
-                            color = if (msg.isUser) Color.White else Color(0xFF0F172A),
-                            modifier = Modifier
-                                .background(
-                                    color = if (msg.isUser) MaterialTheme.colorScheme.primary else Color(0xFFE2E8F0),
-                                    shape = RoundedCornerShape(14.dp)
-                                )
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                            text = "Thử: \"${item.sampleCommand}\"",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                OutlinedTextField(
-                    value = inputText,
-                    onValueChange = { inputText = it },
-                    placeholder = { Text("Nhắn cho Lumi (vd: nhắc họp sau 5 phút)...") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                Button(
-                    onClick = {
-                        val toSend = inputText
-                        inputText = ""
-                        sendCommand(toSend)
-                    }
-                ) {
-                    Text("Gửi")
-                }
-            }
         }
     }
 }
 
 @Composable
-private fun SettingsDialog(
+private fun FamilyAndAiSettingsTab(
     prefs: LumiPreferences,
+    relayClient: FamilyRelayClient,
     relayConnected: Boolean,
-    onDismiss: () -> Unit,
-    onSaveAndConnect: () -> Unit,
-    onDisconnect: () -> Unit
+    relayStatus: String,
+    onConnectRelay: () -> Unit,
+    onDisconnectRelay: () -> Unit,
+    onCallChildMascot: () -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var apiKey by remember { mutableStateOf(prefs.geminiApiKey) }
     var serverUrl by remember { mutableStateOf(prefs.backendUrl) }
+    var familyName by remember { mutableStateOf("Gia đình của tôi") }
+    var inviteCode by remember { mutableStateOf(prefs.inviteCode) }
     var familyId by remember { mutableStateOf(prefs.familyId) }
     var deviceId by remember { mutableStateOf(prefs.deviceId) }
     var childDeviceId by remember { mutableStateOf(prefs.targetChildDeviceId) }
+    var role by remember { mutableStateOf(prefs.role) }
+    var feedbackMsg by remember { mutableStateOf("") }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Cài đặt Gemini AI & Family Relay") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        Text("Trí tuệ AI Gemini", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(14.dp)
+            ) {
+                Text(
+                    text = "Nhập Gemini API Key để Lumi trò chuyện tiếng Việt sâu hơn, nhớ ngữ cảnh và tự gọi công cụ thông minh.",
+                    fontSize = 12.sp,
+                    color = Color(0xFF475569)
+                )
                 OutlinedTextField(
                     value = apiKey,
                     onValueChange = { apiKey = it },
-                    label = { Text("Gemini API Key (tùy chọn)") },
+                    label = { Text("Gemini API Key") },
                     visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
                 )
+                Button(
+                    onClick = {
+                        prefs.geminiApiKey = apiKey
+                        feedbackMsg = if (apiKey.isBlank()) "Đã xóa Gemini API Key (dùng chế độ ngoại tuyến)." else "Đã lưu Gemini API Key!"
+                    }
+                ) {
+                    Text("Lưu API Key")
+                }
+            }
+        }
+
+        Text("Kết nối Linh vật Gia đình (Bố/Mẹ ↔ Con)", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(14.dp)
+            ) {
+                Text(
+                    text = relayStatus,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (relayConnected) Color(0xFF15803D) else Color(0xFF64748B)
+                )
+
+                // Chọn vai trò máy này
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = role == FamilyRole.PARENT,
+                        onClick = {
+                            role = FamilyRole.PARENT
+                            prefs.role = FamilyRole.PARENT
+                            deviceId = "dev_parent_01"
+                            prefs.deviceId = deviceId
+                        },
+                        label = { Text("👨 Máy Bố/Mẹ") }
+                    )
+                    FilterChip(
+                        selected = role == FamilyRole.CHILD,
+                        onClick = {
+                            role = FamilyRole.CHILD
+                            prefs.role = FamilyRole.CHILD
+                            deviceId = "dev_child_01"
+                            prefs.deviceId = deviceId
+                        },
+                        label = { Text("🧒 Máy Con") }
+                    )
+                }
+
                 OutlinedTextField(
                     value = serverUrl,
                     onValueChange = { serverUrl = it },
-                    label = { Text("Family Relay URL") },
-                    singleLine = true
+                    label = { Text("Family Relay Server URL") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
                 )
+
+                // Bước tạo gia đình nhanh cho máy Bố/Mẹ
+                if (role == FamilyRole.PARENT) {
+                    OutlinedTextField(
+                        value = familyName,
+                        onValueChange = { familyName = it },
+                        label = { Text("Tên gia đình") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = {
+                            prefs.backendUrl = serverUrl
+                            scope.launch {
+                                feedbackMsg = "Đang tạo nhóm gia đình..."
+                                val created = relayClient.createFamily(serverUrl, familyName)
+                                created.onSuccess { info ->
+                                    familyId = info.familyId
+                                    inviteCode = info.inviteCode
+                                    prefs.familyId = info.familyId
+                                    prefs.inviteCode = info.inviteCode
+                                    val joined = relayClient.joinFamily(
+                                        serverUrl,
+                                        info.inviteCode,
+                                        deviceId,
+                                        FamilyRole.PARENT,
+                                        "Máy Phụ huynh"
+                                    )
+                                    joined.onSuccess {
+                                        feedbackMsg = "Tạo thành công! Mã mời cho máy Con: ${info.inviteCode}"
+                                        onConnectRelay()
+                                    }.onFailure { e ->
+                                        feedbackMsg = "Đã tạo mã ${info.inviteCode} nhưng lỗi join: ${e.message}"
+                                    }
+                                }.onFailure { e ->
+                                    feedbackMsg = "Không kết nối được Server: ${e.message}"
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("1. Tạo gia đình & lấy Mã mời 6 ký tự")
+                    }
+                }
+
                 OutlinedTextField(
-                    value = familyId,
-                    onValueChange = { familyId = it },
-                    label = { Text("Family ID (vd: fam_xxxx)") },
-                    singleLine = true
+                    value = inviteCode,
+                    onValueChange = { inviteCode = it.uppercase() },
+                    label = { Text("Mã mời 6 ký tự (nhập trên máy Con)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
                 )
+
                 OutlinedTextField(
                     value = deviceId,
                     onValueChange = { deviceId = it },
                     label = { Text("Device ID máy này") },
-                    singleLine = true
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
-                    value = childDeviceId,
-                    onValueChange = { childDeviceId = it },
-                    label = { Text("Device ID máy con") },
-                    singleLine = true
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    prefs.geminiApiKey = apiKey
-                    prefs.backendUrl = serverUrl
-                    prefs.familyId = familyId
-                    prefs.deviceId = deviceId
-                    prefs.targetChildDeviceId = childDeviceId
-                    onSaveAndConnect()
+
+                if (role == FamilyRole.PARENT) {
+                    OutlinedTextField(
+                        value = childDeviceId,
+                        onValueChange = { childDeviceId = it },
+                        label = { Text("Device ID máy Con cần gọi") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
-            ) {
-                Text("Lưu & Kết nối")
-            }
-        },
-        dismissButton = {
-            Row {
-                if (relayConnected) {
-                    TextButton(onClick = onDisconnect) { Text("Ngắt Relay") }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            prefs.backendUrl = serverUrl
+                            prefs.inviteCode = inviteCode
+                            prefs.deviceId = deviceId
+                            prefs.targetChildDeviceId = childDeviceId
+                            scope.launch {
+                                if (inviteCode.isNotBlank()) {
+                                    feedbackMsg = "Đang ghép đôi với mã $inviteCode..."
+                                    val res = relayClient.joinFamily(
+                                        serverUrl,
+                                        inviteCode,
+                                        deviceId,
+                                        role,
+                                        if (role == FamilyRole.PARENT) "Máy Phụ huynh" else "Máy Con"
+                                    )
+                                    res.onSuccess { joined ->
+                                        familyId = joined.familyId
+                                        prefs.familyId = joined.familyId
+                                        feedbackMsg = "Ghép đôi thành công vào gia đình ${joined.familyId}!"
+                                        onConnectRelay()
+                                    }.onFailure { e ->
+                                        feedbackMsg = "Lỗi ghép đôi: ${e.message}"
+                                    }
+                                } else if (familyId.isNotBlank()) {
+                                    prefs.familyId = familyId
+                                    onConnectRelay()
+                                } else {
+                                    feedbackMsg = "Vui lòng bấm Tạo gia đình hoặc nhập Mã mời 6 ký tự."
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Ghép đôi & Kết nối")
+                    }
+
+                    if (relayConnected) {
+                        OutlinedButton(onClick = onDisconnectRelay) {
+                            Text("Ngắt")
+                        }
+                    }
                 }
-                TextButton(onClick = onDismiss) { Text("Đóng") }
+
+                if (role == FamilyRole.PARENT) {
+                    Button(
+                        onClick = onCallChildMascot,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0EA5E9)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("📍 Gọi linh vật máy con kiểm tra định vị")
+                    }
+                }
+
+                if (feedbackMsg.isNotBlank()) {
+                    Text(
+                        text = feedbackMsg,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
         }
-    )
+    }
 }

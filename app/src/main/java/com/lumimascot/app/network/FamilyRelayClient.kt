@@ -7,18 +7,31 @@ import com.lumimascot.app.model.MascotCommandAck
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
+data class CreatedFamilyInfo(
+    val familyId: String,
+    val name: String,
+    val inviteCode: String
+)
+
+data class JoinedFamilyInfo(
+    val familyId: String,
+    val deviceId: String,
+    val role: FamilyRole
+)
+
 /**
- * Client kết nối Android với LumiMascot Family Relay Server qua WebSocket.
- * - Gửi MascotCommand từ máy Phụ huynh -> máy Con
- * - Tự động nhận lệnh MASCOT_COMMAND và trả MASCOT_COMMAND_ACK về server
+ * Client kết nối Android với LumiMascot Family Relay Server (REST Pairing + WebSocket Realtime).
  */
 class FamilyRelayClient(
     private val scope: CoroutineScope,
@@ -29,12 +42,75 @@ class FamilyRelayClient(
     private val client = OkHttpClient.Builder()
         .pingInterval(20, TimeUnit.SECONDS)
         .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
         .build()
+
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
     private var webSocket: WebSocket? = null
     @Volatile
     var isConnected: Boolean = false
         private set
+
+    /**
+     * Tạo nhóm gia đình mới ngay trong App và nhận Mã mời 6 ký tự.
+     */
+    suspend fun createFamily(httpBaseUrl: String, familyName: String): Result<CreatedFamilyInfo> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val base = httpBaseUrl.trim().trimEnd('/')
+                val body = JSONObject().put("name", familyName.ifBlank { "Gia đình Lumi" })
+                val req = Request.Builder()
+                    .url("$base/api/families")
+                    .post(body.toString().toRequestBody(jsonMedia))
+                    .build()
+                client.newCall(req).execute().use { res ->
+                    val raw = res.body?.string().orEmpty()
+                    if (!res.isSuccessful) error("HTTP ${res.code}: $raw")
+                    val json = JSONObject(raw)
+                    CreatedFamilyInfo(
+                        familyId = json.getString("familyId"),
+                        name = json.optString("name", familyName),
+                        inviteCode = json.getString("inviteCode")
+                    )
+                }
+            }
+        }
+
+    /**
+     * Ghép thiết bị vào nhóm gia đình bằng Mã mời 6 ký tự (hoặc Family ID).
+     */
+    suspend fun joinFamily(
+        httpBaseUrl: String,
+        inviteCode: String,
+        deviceId: String,
+        role: FamilyRole,
+        displayName: String
+    ): Result<JoinedFamilyInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = httpBaseUrl.trim().trimEnd('/')
+            val body = JSONObject()
+                .put("inviteCode", inviteCode.trim().uppercase())
+                .put("deviceId", deviceId.trim())
+                .put("role", role.name)
+                .put("displayName", displayName)
+            val req = Request.Builder()
+                .url("$base/api/families/join")
+                .post(body.toString().toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { res ->
+                val raw = res.body?.string().orEmpty()
+                if (!res.isSuccessful) error("HTTP ${res.code}: $raw")
+                val json = JSONObject(raw)
+                val deviceObj = json.getJSONObject("device")
+                JoinedFamilyInfo(
+                    familyId = json.getString("familyId"),
+                    deviceId = deviceObj.getString("deviceId"),
+                    role = if (deviceObj.optString("role") == "PARENT") FamilyRole.PARENT else FamilyRole.CHILD
+                )
+            }
+        }
+    }
 
     fun connect(httpBaseUrl: String, familyId: String, deviceId: String) {
         disconnect()

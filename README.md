@@ -1,27 +1,26 @@
-# LumiMascot — Trợ lý Linh vật AI Android & Mạng lưới Linh vật Gia đình
+# LumiMascot v0.2.0 — Trợ lý Linh vật AI Giọng nói & Đa tác vụ trên Android
 
-Ứng dụng Android (**Kotlin + Jetpack Compose**) kết hợp **Gemini API Function Calling** và **Family Sync Backend (Node.js REST + WebSocket)** giúp tạo trợ lý ảo AI dạng linh vật sống động, hiển thị nổi trên màn hình điện thoại (`Floating Overlay`) và giao tiếp giữa các máy trong gia đình (Phụ huynh ↔ Con).
+Ứng dụng Android (**Kotlin + Jetpack Compose**) kết hợp **Giao tiếp giọng nói 2 chiều tiếng Việt (STT/TTS)**, **Linh vật nổi tự sinh hoạt trên màn hình**, **10 kỹ năng tác vụ điện thoại**, **Gemini Function Calling** kèm trí nhớ dài hạn, và **Mạng lưới Linh vật Gia đình (Bố/Mẹ ↔ Con)**.
 
-## Cấu trúc dự án
-- `app/` — Ứng dụng Android (Kotlin + Jetpack Compose + OkHttp)
-  - `overlay/MascotOverlayService.kt` — Dịch vụ hiển thị linh vật nổi kéo thả trên mọi ứng dụng.
-  - `brain/GeminiClient.kt` & `brain/MascotBrain.kt` — Bộ não AI tích hợp **Gemini Function Calling** tự động nhận diện và gọi đúng Skill (có dự phòng offline).
-  - `skills/` — Khung Skill mở rộng: `ReminderSkill`, `DeviceStatusSkill`, `EnsureLocationSkill`, `FamilyPingSkill`.
-  - `network/FamilyRelayClient.kt` — Client WebSocket kết nối 2 linh vật gia đình thời gian thực.
-- `backend/` — Server đồng bộ gia đình Node.js 22 thuần (không cần `npm install`)
-  - `src/server.js` & `src/ws.js` — REST Pairing (`POST /api/families`, `POST /api/families/join`), phân quyền `PARENT`/`CHILD`, WebSocket `/ws`, hàng đợi offline & hook FCM Push.
-  - `test/relay.test.js` — Bộ test end-to-end kiểm thử kịch bản máy Phụ huynh ↔ máy Con.
-- `docs/ARCHITECTURE.md` — Tài liệu thiết kế kiến trúc chi tiết (sơ đồ hệ thống, giao thức JSON, ma trận quyền Android, ER Diagram).
+## Điểm mới ở phiên bản v0.2.0
+- **Giao tiếp giọng nói 2 chiều tiếng Việt (`VoiceManager`)**:
+  - Nghe câu lệnh tự nhiên qua micro (`SpeechRecognizer`, hỗ trợ hiển thị lời nói trực tiếp theo thời gian thực).
+  - Trả lời bằng giọng nói tiếng Việt (`TextToSpeech`) có cao độ & tốc độ thay đổi theo tâm trạng linh vật, kèm hoạt ảnh miệng mấp máy và vòng sóng âm phát sáng.
+- **Linh vật sống động thực sự (`MascotOverlayService` + `MascotStateBus`)**:
+  - Tự sinh hoạt (ngáp ngủ khi lâu không chạm, vui vẻ khi vuốt ve + tăng điểm thân thiết ❤️).
+  - Thanh công cụ nổi ngay dưới chân linh vật trên mọi ứng dụng: **🎙️ Nói**, **🔦 Bật/tắt đèn pin ngay**, **💙 Vuốt ve**, **🏠 Mở App**.
+  - Hiển thị đồng hồ đếm ngược **Pomodoro 🔥** trực tiếp trên đầu linh vật.
+- **10 Kỹ năng thực chiến (`SkillRegistry`)**:
+  1. `FlashlightSkill` — Bật/tắt đèn pin điện thoại.
+  2. `AppLauncherSkill` — Mở nhanh YouTube, Zalo, Maps, Camera, Cài đặt hoặc app bất kỳ.
+  3. `VolumeControlSkill` — Tăng/giảm/tắt tiếng âm lượng loa.
+  4. `FocusTimerSkill` — Đồng hồ tập trung Pomodoro đồng bộ trên linh vật nổi.
+  5. `WebSearchSkill` — Tìm kiếm Google, YouTube hoặc chỉ đường Google Maps.
+  6. `QuickNoteSkill` — Sổ tay ghi chú & trí nhớ dài hạn (tự động nạp vào ngữ cảnh Gemini AI).
+  7. `ReminderSkill` — Đặt lịch nhắc công việc bằng `AlarmManager`.
+  8. `DeviceStatusSkill` — Kiểm tra pin và trạng thái định vị GPS.
+  9. `EnsureLocationSkill` — Hỗ trợ bật định vị 1 chạm hoặc tự động (Device Owner).
+  10. `FamilyPingSkill` — Kết nối linh vật máy Bố/Mẹ ↔ máy Con (hỗ trợ tạo & ghép đôi bằng **Mã mời 6 ký tự** ngay trong app).
 
-## 1. Chạy Family Sync Backend & Test
-```bash
-cd backend
-npm test   # Chạy kiểm thử end-to-end 2 linh vật
-npm start  # Khởi động server tại http://0.0.0.0:8080
-```
-
-## 2. Chạy App Android (`LumiMascot`)
-1. Mở thư mục gốc `LumiMascot` trong **Android Studio** (JDK 17+, Android SDK 35).
-2. Cài app lên điện thoại hoặc máy ảo Android (Android 8.0+ / API 26+).
-3. Bấm **Thả ra màn hình** → cấp quyền *Hiển thị trên ứng dụng khác* (`SYSTEM_ALERT_WINDOW`).
-4. Bấm **Cài đặt AI** để nhập **Gemini API Key** (tùy chọn) và thông tin **Family Relay URL / Family ID / Device ID** để kết nối 2 điện thoại thật với nhau.
+## Tải file APK tự động build
+Vào tab **Actions** trên GitHub → chọn bản build xanh mới nhất → kéo xuống mục **Artifacts** → tải **`LumiMascot-APK`**.
