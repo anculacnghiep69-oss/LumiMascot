@@ -178,6 +178,97 @@ class GeminiClient(
         }
     }
 
+    /**
+     * Mắt Thần AI (Multimodal Vision): Gửi ảnh Base64 + câu hỏi tới Gemini 2.5 Flash để nhìn,
+     * giải bài tập, dịch tài liệu, đọc hóa đơn hoặc nhận diện vật thể.
+     */
+    suspend fun analyzeImage(jpegBase64: String, userPrompt: String): Result<String> = withContext(Dispatchers.IO) {
+        val apiKey = apiKeyProvider().trim()
+        if (apiKey.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("Chưa có Gemini API Key. Sếp vào tab 'Gia đình & AI' nhập key để bật Mắt Thần AI nhé!"))
+        }
+
+        val parts = JSONArray()
+            .put(JSONObject().put("text", userPrompt))
+            .put(
+                JSONObject().put(
+                    "inline_data",
+                    JSONObject()
+                        .put("mime_type", "image/jpeg")
+                        .put("data", jpegBase64)
+                )
+            )
+
+        val payload = JSONObject()
+            .put(
+                "system_instruction",
+                JSONObject().put(
+                    "parts",
+                    JSONArray().put(
+                        JSONObject().put(
+                            "text",
+                            "Bạn là Lumi, trợ lý AI có Mắt Thần quan sát qua camera. Hãy phân tích bức ảnh chính xác, dễ hiểu, ngắn gọn bằng tiếng Việt (tối đa 5 câu) để đọc thành tiếng."
+                        )
+                    )
+                )
+            )
+            .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
+
+        callSimpleGenerate(apiKey, payload)
+    }
+
+    /**
+     * Gọi chuyên gia AI chuyên sâu (dùng cho Hội đồng 3 Chuyên gia & Kiểm định Lừa đảo).
+     */
+    suspend fun askSpecialist(systemRole: String, prompt: String): Result<String> = withContext(Dispatchers.IO) {
+        val apiKey = apiKeyProvider().trim()
+        if (apiKey.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("NO_API_KEY"))
+        }
+        val payload = JSONObject()
+            .put(
+                "system_instruction",
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemRole)))
+            )
+            .put(
+                "contents",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                )
+            )
+        callSimpleGenerate(apiKey, payload)
+    }
+
+    private fun callSimpleGenerate(apiKey: String, payload: JSONObject): Result<String> {
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
+        val request = Request.Builder()
+            .url(url)
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+
+        return runCatching {
+            httpClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) error("Gemini HTTP ${response.code}: ${body.take(160)}")
+                val root = JSONObject(body)
+                val parts = root.optJSONArray("candidates")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("content")
+                    ?.optJSONArray("parts")
+                    ?: error("Không có phản hồi từ Gemini")
+
+                val sb = StringBuilder()
+                for (i in 0 until parts.length()) {
+                    val t = parts.getJSONObject(i).optString("text")
+                    if (t.isNotBlank()) sb.append(t)
+                }
+                sb.toString().trim().ifEmpty { error("Phản hồi rỗng") }
+            }
+        }
+    }
+
     companion object {
         fun encodeSkillName(skillId: String): String = skillId.replace('.', '_')
 

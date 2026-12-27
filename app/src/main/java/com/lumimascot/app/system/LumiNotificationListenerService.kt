@@ -9,15 +9,14 @@ import com.lumimascot.app.model.CapturedNotification
 import com.lumimascot.app.model.MascotStateBus
 
 /**
- * Dịch vụ đọc thông báo thông minh cho linh vật Lumi.
- * Khi người dùng cấp quyền Truy cập Thông báo, Lumi sẽ tự bắt các thông báo mới
- * (Zalo, Messenger, SMS, Gmail...) để hiện bong bóng trên linh vật nổi và đọc to nếu bật chế độ đọc tự động.
+ * Dịch vụ đọc thông báo & Khiên Chống Lừa Đảo tự động 24/7 cho linh vật Lumi.
+ * Tự động quét mọi thông báo đến (Zalo, Messenger, SMS, Email...) qua [ScamShieldEngine]
+ * và kích hoạt báo động đỏ nếu phát hiện dấu hiệu lừa đảo!
  */
 class LumiNotificationListenerService : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
-        // Bỏ qua thông báo của chính LumiMascot hoặc thông báo hệ thống đang chạy nền
         if (sbn.packageName == packageName) return
         if (sbn.isOngoing) return
 
@@ -27,10 +26,19 @@ class LumiNotificationListenerService : NotificationListenerService() {
         if (title.isBlank() && text.isBlank()) return
 
         val appName = resolveAppLabel(sbn.packageName)
+        val combined = "$title $text"
+        val scamResult = if (MascotStateBus.state.value.scamShieldEnabled) {
+            ScamShieldEngine.analyze(combined)
+        } else {
+            ScamAssessment(0, false, emptyList())
+        }
+
         val captured = CapturedNotification(
             appName = appName,
             title = title,
-            text = text
+            text = text,
+            scamScore = scamResult.score,
+            scamReason = scamResult.reasons.joinToString("; ")
         )
 
         MascotStateBus.pushNotification(captured)

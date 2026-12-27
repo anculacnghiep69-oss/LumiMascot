@@ -294,13 +294,16 @@ private fun FloatingMascotStage(
             Spacer(modifier = Modifier.height(4.dp))
         }
 
-        // Linh vật Lumi 3D mặc vest
+        // Linh vật Lumi 3D mặc vest (Pixar 3D siêu nét hoặc 3D Xoay 360°)
         MascotAvatar(
             mood = liveState.mood,
-            size = 96.dp,
+            size = 104.dp,
             isListening = liveState.isListening,
             isSpeaking = liveState.isSpeaking,
             suitStyle = liveState.suitStyle,
+            renderMode = liveState.renderMode,
+            enableTouch360 = false,
+            autoSpin360 = true,
             modifier = Modifier.clickable {
                 lastTouchedAt = System.currentTimeMillis()
                 showQuickDock = !showQuickDock

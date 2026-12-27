@@ -55,6 +55,18 @@ class LumiPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_AUTO_READ_NOTIF, false)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_READ_NOTIF, value).apply()
 
+    var renderModeName: String
+        get() = prefs.getString(KEY_RENDER_MODE, "PIXAR_3D").orEmpty()
+        set(value) = prefs.edit().putString(KEY_RENDER_MODE, value).apply()
+
+    var scamShieldEnabled: Boolean
+        get() = prefs.getBoolean(KEY_SCAM_SHIELD, true)
+        set(value) = prefs.edit().putBoolean(KEY_SCAM_SHIELD, value).apply()
+
+    var sixthSenseEnabled: Boolean
+        get() = prefs.getBoolean(KEY_SIXTH_SENSE, true)
+        set(value) = prefs.edit().putBoolean(KEY_SIXTH_SENSE, value).apply()
+
     fun getNotes(): List<String> {
         val raw = prefs.getString(KEY_NOTES, "[]").orEmpty()
         return try {
@@ -75,6 +87,24 @@ class LumiPreferences(context: Context) {
         saveNotes(emptyList())
     }
 
+    fun getTimeCapsules(): List<String> {
+        val raw = prefs.getString(KEY_TIME_CAPSULES, "[]").orEmpty()
+        return try {
+            val arr = JSONArray(raw)
+            List(arr.length()) { idx -> arr.optString(idx) }.filter { it.isNotBlank() }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun addTimeCapsule(entry: String): List<String> {
+        val updated = (listOf(entry.trim()) + getTimeCapsules()).take(50)
+        val arr = JSONArray()
+        updated.forEach { arr.put(it) }
+        prefs.edit().putString(KEY_TIME_CAPSULES, arr.toString()).apply()
+        return updated
+    }
+
     private fun saveNotes(notes: List<String>) {
         val arr = JSONArray()
         notes.forEach { arr.put(it) }
@@ -92,7 +122,11 @@ class LumiPreferences(context: Context) {
         private const val KEY_ROLE = "family_role"
         private const val KEY_AFFECTION = "affection_score"
         private const val KEY_SUIT_STYLE = "suit_style"
+        private const val KEY_RENDER_MODE = "render_mode"
         private const val KEY_AUTO_READ_NOTIF = "auto_read_notif"
+        private const val KEY_SCAM_SHIELD = "scam_shield_enabled"
+        private const val KEY_SIXTH_SENSE = "sixth_sense_enabled"
         private const val KEY_NOTES = "saved_notes_json"
+        private const val KEY_TIME_CAPSULES = "time_capsules_json"
     }
 }

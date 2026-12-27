@@ -14,30 +14,44 @@ enum class MascotSuitStyle(val labelVi: String) {
     ROYAL_WHITE("Vest Trắng Quản gia")
 }
 
+/**
+ * 2 chế độ đồ họa 3D:
+ * - PIXAR_3D: Hình 3D Pixar siêu nét tách nền kết hợp nghiêng 3D sống động
+ * - TRUE_360_3D: Mô hình 3D thật xoay tự do 360 độ bằng cử chỉ vuốt hoặc tự xoay
+ */
+enum class MascotRenderMode(val labelVi: String) {
+    PIXAR_3D("✨ Pixar 3D"),
+    TRUE_360_3D("🌀 3D Xoay 360°")
+}
+
 data class CapturedNotification(
     val appName: String,
     val title: String,
     val text: String,
+    val scamScore: Int = 0,
+    val scamReason: String = "",
     val timestampMs: Long = System.currentTimeMillis()
 )
 
-/**
- * Trạng thái sống đồng bộ theo thời gian thực giữa MainActivity,
- * MascotOverlayService, NotificationListenerService và các Skill.
- */
 data class MascotLiveState(
     val mood: MascotMood = MascotMood.HAPPY,
     val suitStyle: MascotSuitStyle = MascotSuitStyle.NAVY_EXECUTIVE,
-    val bubbleText: String = "Xin chào sếp! Trợ lý Lumi đã mặc vest chỉnh tề, sẵn sàng phục vụ ✨",
+    val renderMode: MascotRenderMode = MascotRenderMode.PIXAR_3D,
+    val bubbleText: String = "Xin chào sếp! Lumi v4.0 đã trang bị 3D Xoay 360°, Mắt Thần AI, Khiên Chống Lừa Đảo & Hội đồng Chuyên gia 🎩✨",
     val isListening: Boolean = false,
     val isSpeaking: Boolean = false,
     val isFlashlightOn: Boolean = false,
     val autoReadNotifications: Boolean = false,
+    val scamShieldEnabled: Boolean = true,
+    val sixthSenseEnabled: Boolean = true,
+    val ambientLux: Float = 200f,
+    val batteryTempC: Float = 32f,
     val focusRemainingSeconds: Int = 0,
     val focusTaskLabel: String = "",
     val affectionScore: Int = 10,
-    val energyLevel: Int = 95,
+    val energyLevel: Int = 98,
     val overlayActive: Boolean = false,
+    val scamAlertsCount: Int = 0,
     val recentNotifications: List<CapturedNotification> = emptyList()
 )
 
@@ -59,13 +73,31 @@ object MascotStateBus {
             it.copy(
                 suitStyle = style,
                 mood = MascotMood.HAPPY,
-                bubbleText = "Lumi đã đổi sang ${style.labelVi}! Nhìn bảnh bao chưa sếp 😎"
+                bubbleText = "Đã thay sang ${style.labelVi}! Nhìn bảnh bao chưa sếp 😎"
             )
         }
     }
 
     fun restoreSuitStyle(style: MascotSuitStyle) {
         _state.update { it.copy(suitStyle = style) }
+    }
+
+    fun setRenderMode(mode: MascotRenderMode) {
+        _state.update {
+            it.copy(
+                renderMode = mode,
+                mood = MascotMood.HAPPY,
+                bubbleText = if (mode == MascotRenderMode.TRUE_360_3D) {
+                    "Chế độ 3D thật 360°! Sếp thử vuốt ngang trên người em để xoay đủ mọi góc nhé 🌀"
+                } else {
+                    "Chế độ Pixar 3D Studio siêu sắc nét ✨"
+                }
+            )
+        }
+    }
+
+    fun restoreRenderMode(mode: MascotRenderMode) {
+        _state.update { it.copy(renderMode = mode) }
     }
 
     fun setBubble(text: String) {
@@ -94,13 +126,36 @@ object MascotStateBus {
         _state.update { it.copy(autoReadNotifications = enabled) }
     }
 
+    fun setScamShieldEnabled(enabled: Boolean) {
+        _state.update { it.copy(scamShieldEnabled = enabled) }
+    }
+
+    fun setSixthSenseEnabled(enabled: Boolean) {
+        _state.update { it.copy(sixthSenseEnabled = enabled) }
+    }
+
+    fun updateEnvironment(lux: Float? = null, batteryTempC: Float? = null) {
+        _state.update {
+            it.copy(
+                ambientLux = lux ?: it.ambientLux,
+                batteryTempC = batteryTempC ?: it.batteryTempC
+            )
+        }
+    }
+
     fun pushNotification(item: CapturedNotification) {
         _state.update { current ->
-            val updated = (listOf(item) + current.recentNotifications).take(15)
+            val updated = (listOf(item) + current.recentNotifications).take(20)
+            val isScam = item.scamScore >= 60
             current.copy(
                 recentNotifications = updated,
+                scamAlertsCount = if (isScam) current.scamAlertsCount + 1 else current.scamAlertsCount,
                 mood = MascotMood.ALERT,
-                bubbleText = "📩 ${item.appName}: ${item.title.ifBlank { item.text }}"
+                bubbleText = if (isScam) {
+                    "🚨 CẢNH BÁO LỪA ĐẢO (${item.appName}): ${item.scamReason}"
+                } else {
+                    "📩 ${item.appName}: ${item.title.ifBlank { item.text }}"
+                }
             )
         }
     }
@@ -131,10 +186,10 @@ object MascotStateBus {
                 energyLevel = (it.energyLevel + 5).coerceAtMost(100),
                 mood = MascotMood.HAPPY,
                 bubbleText = listOf(
-                    "Hehe, xoa nhẹ thôi kẻo rối tóc Lumi nha sếp! 💙",
-                    "Chỉnh lại cà vạt nào! Sếp cần em làm gì cứ ra lệnh ✨",
-                    "Báo cáo sếp: năng lượng đã đầy 100%, sẵn sàng nhận việc!",
-                    "Thân thiết +1! Sếp là ông chủ tuyệt vời nhất của Lumi 🎩"
+                    "Hehe, xoa nhẹ thôi kẻo lệch kính vàng của Lumi nha sếp! 💙",
+                    "Chỉnh lại cà vạt nào! Sếp cần em bật Mắt Thần hay họp Hội đồng AI? ✨",
+                    "Khiên chống lừa đảo đang trực 24/7, sếp cứ yên tâm!",
+                    "Thân thiết +1! Sếp là ông chủ xịn nhất hệ mặt trời 🎩"
                 ).random()
             )
         }
