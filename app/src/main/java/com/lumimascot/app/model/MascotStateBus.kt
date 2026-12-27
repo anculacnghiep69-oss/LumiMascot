@@ -5,9 +5,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
-/**
- * 3 phong cách trang phục Vest trợ lý 3D cho linh vật Lumi.
- */
 enum class MascotSuitStyle(val labelVi: String) {
     NAVY_EXECUTIVE("Vest Xanh Giám đốc"),
     BLACK_AGENT("Vest Đen Mật vụ AI"),
@@ -15,13 +12,15 @@ enum class MascotSuitStyle(val labelVi: String) {
 }
 
 /**
- * 2 chế độ đồ họa 3D:
- * - PIXAR_3D: Hình 3D Pixar siêu nét tách nền kết hợp nghiêng 3D sống động
- * - TRUE_360_3D: Mô hình 3D thật xoay tự do 360 độ bằng cử chỉ vuốt hoặc tự xoay
+ * 3 chế độ hiển thị 3D đỉnh cao:
+ * - EXECUTIVE_DESK: Bàn làm việc riêng 60fps với cử chỉ mặt, mắt, tay gõ máy, uống cà phê & chân đung đưa cực mượt
+ * - TRUE_360_3D: Mô hình 3D thật xoay tự do 360° mọi góc cạnh
+ * - PIXAR_3D: Hình 3D Pixar tách nền sắc nét (tối ưu cho Floating Overlay)
  */
 enum class MascotRenderMode(val labelVi: String) {
-    PIXAR_3D("✨ Pixar 3D"),
-    TRUE_360_3D("🌀 3D Xoay 360°")
+    EXECUTIVE_DESK("🖥️ Bàn Làm Việc 3D"),
+    TRUE_360_3D("🌀 3D Xoay 360°"),
+    PIXAR_3D("✨ Pixar 3D")
 }
 
 data class CapturedNotification(
@@ -36,14 +35,18 @@ data class CapturedNotification(
 data class MascotLiveState(
     val mood: MascotMood = MascotMood.HAPPY,
     val suitStyle: MascotSuitStyle = MascotSuitStyle.NAVY_EXECUTIVE,
-    val renderMode: MascotRenderMode = MascotRenderMode.PIXAR_3D,
-    val bubbleText: String = "Xin chào sếp! Lumi v4.0 đã trang bị 3D Xoay 360°, Mắt Thần AI, Khiên Chống Lừa Đảo & Hội đồng Chuyên gia 🎩✨",
+    val renderMode: MascotRenderMode = MascotRenderMode.EXECUTIVE_DESK,
+    val bubbleText: String = "Chào sếp! Lumi đang ngồi tại bàn làm việc AI, sẵn sàng nhận nhiệm vụ đa bước 🎩✨",
     val isListening: Boolean = false,
     val isSpeaking: Boolean = false,
     val isFlashlightOn: Boolean = false,
     val autoReadNotifications: Boolean = false,
     val scamShieldEnabled: Boolean = true,
     val sixthSenseEnabled: Boolean = true,
+    val clapFinderEnabled: Boolean = false,
+    val interpreterActive: Boolean = false,
+    val secretaryActive: Boolean = false,
+    val geminiConnected: Boolean = false,
     val ambientLux: Float = 200f,
     val batteryTempC: Float = 32f,
     val focusRemainingSeconds: Int = 0,
@@ -73,7 +76,7 @@ object MascotStateBus {
             it.copy(
                 suitStyle = style,
                 mood = MascotMood.HAPPY,
-                bubbleText = "Đã thay sang ${style.labelVi}! Nhìn bảnh bao chưa sếp 😎"
+                bubbleText = "Đã thay sang ${style.labelVi}! Nhìn chuẩn trợ lý giám đốc chưa sếp 😎"
             )
         }
     }
@@ -87,10 +90,10 @@ object MascotStateBus {
             it.copy(
                 renderMode = mode,
                 mood = MascotMood.HAPPY,
-                bubbleText = if (mode == MascotRenderMode.TRUE_360_3D) {
-                    "Chế độ 3D thật 360°! Sếp thử vuốt ngang trên người em để xoay đủ mọi góc nhé 🌀"
-                } else {
-                    "Chế độ Pixar 3D Studio siêu sắc nét ✨"
+                bubbleText = when (mode) {
+                    MascotRenderMode.EXECUTIVE_DESK -> "Lumi đã vào bàn làm việc riêng! Sếp xem em gõ máy & nhâm nhi cà phê nè 🖥️☕"
+                    MascotRenderMode.TRUE_360_3D -> "Chế độ 3D thật 360°! Vuốt ngang trên người em để xoay mọi góc nhé 🌀"
+                    MascotRenderMode.PIXAR_3D -> "Chế độ Pixar 3D Studio siêu sắc nét ✨"
                 }
             )
         }
@@ -132,6 +135,22 @@ object MascotStateBus {
 
     fun setSixthSenseEnabled(enabled: Boolean) {
         _state.update { it.copy(sixthSenseEnabled = enabled) }
+    }
+
+    fun setClapFinderEnabled(enabled: Boolean) {
+        _state.update { it.copy(clapFinderEnabled = enabled) }
+    }
+
+    fun setInterpreterActive(active: Boolean) {
+        _state.update { it.copy(interpreterActive = active) }
+    }
+
+    fun setSecretaryActive(active: Boolean) {
+        _state.update { it.copy(secretaryActive = active) }
+    }
+
+    fun setGeminiConnected(connected: Boolean) {
+        _state.update { it.copy(geminiConnected = connected) }
     }
 
     fun updateEnvironment(lux: Float? = null, batteryTempC: Float? = null) {
@@ -186,10 +205,10 @@ object MascotStateBus {
                 energyLevel = (it.energyLevel + 5).coerceAtMost(100),
                 mood = MascotMood.HAPPY,
                 bubbleText = listOf(
-                    "Hehe, xoa nhẹ thôi kẻo lệch kính vàng của Lumi nha sếp! 💙",
-                    "Chỉnh lại cà vạt nào! Sếp cần em bật Mắt Thần hay họp Hội đồng AI? ✨",
-                    "Khiên chống lừa đảo đang trực 24/7, sếp cứ yên tâm!",
-                    "Thân thiết +1! Sếp là ông chủ xịn nhất hệ mặt trời 🎩"
+                    "Hehe, xoa nhẹ thôi kẻo lệch kính vàng của em nha sếp! 💙",
+                    "Chỉnh lại cà vạt và gõ bàn phím tiếp thôi! Sếp giao việc gì cứ nói ✨",
+                    "Bàn làm việc AI đang hoạt động 100% công suất phục vụ sếp!",
+                    "Thân thiết +1! Sếp là ông chủ tuyệt vời nhất của Lumi 🎩"
                 ).random()
             )
         }

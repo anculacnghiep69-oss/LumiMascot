@@ -241,6 +241,92 @@ class GeminiClient(
         callSimpleGenerate(apiKey, payload)
     }
 
+    /**
+     * Kiểm tra trực tiếp Gemini API Key có hoạt động không (dùng cho nút "Kiểm tra kết nối AI").
+     */
+    suspend fun testApiKey(candidateKey: String = apiKeyProvider()): Result<String> = withContext(Dispatchers.IO) {
+        val key = candidateKey.trim()
+        if (key.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("API Key đang trống."))
+        }
+        val payload = JSONObject().put(
+            "contents",
+            JSONArray().put(
+                JSONObject()
+                    .put("role", "user")
+                    .put("parts", JSONArray().put(JSONObject().put("text", "Trả lời ngắn đúng 1 câu tiếng Việt: Xin chào sếp, não bộ Gemini AI của Lumi đã kết nối thành công!")))
+            )
+        )
+        callSimpleGenerate(key, payload)
+    }
+
+    /**
+     * Bộ lập kế hoạch tự chủ đa bước (Autonomous Multi-Step Agent Planner):
+     * Phân tích yêu cầu phức tạp thành chuỗi hành động nối tiếp nhau (JSON plan) + tự trích xuất ký ức mới về sếp!
+     */
+    suspend fun planAutonomousGoal(
+        userText: String,
+        skills: List<MascotSkill>,
+        personalMemories: List<String>,
+        savedNotes: List<String>
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        val apiKey = apiKeyProvider().trim()
+        if (apiKey.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("NO_API_KEY"))
+        }
+
+        val skillsCatalog = skills.joinToString("\n") { s ->
+            val paramsStr = s.parameterSchema.entries.joinToString(", ") { "${it.key}: ${it.value}" }
+            "- id=\"${s.id}\": ${s.description} | params={$paramsStr}"
+        }
+        val memStr = if (personalMemories.isEmpty()) "(chưa có)" else personalMemories.joinToString("; ")
+        val notesStr = if (savedNotes.isEmpty()) "(trống)" else savedNotes.take(8).joinToString("; ")
+
+        val systemPrompt = """
+            Bạn là Bộ Não Tự Chủ Cấp Cao của Trợ lý AI Lumi.
+            Nhiệm vụ: Phân tích yêu cầu của sếp và trả về DUY NHẤT một đối tượng JSON hợp lệ (KHÔNG bọc markdown ```json).
+            Cấu trúc JSON bắt buộc:
+            {
+              "newMemory": "Nếu sếp vừa tiết lộ thông tin cá nhân quan trọng về bản thân/gia đình/sở thích (tên, con cái, công việc...), tóm tắt 1 câu ngắn để nhớ mãi; nếu không thì để chuỗi rỗng \"\"",
+              "steps": [
+                { "skillId": "mã skill chính xác từ danh sách", "params": { "key": "value" }, "note": "mô tả ngắn bước này" }
+              ],
+              "finalSummary": "Câu trả lời tổng kết tự nhiên, thông minh bằng tiếng Việt (1-3 câu) cho sếp sau khi hoàn tất. Nếu chỉ là trò chuyện/hỏi đáp/tư vấn không cần chạy tool thì để steps=[] và viết câu trả lời xuất sắc ở đây."
+            }
+            Quy tắc quan trọng:
+            - Nếu sếp giao nhiệm vụ gồm NHIỀU bước (ví dụ: soạn tin nhắn + mở SMS, hoặc lập kế hoạch + lưu vào sổ tay + đặt lịch nhắc), hãy tạo đủ các bước theo đúng thứ tự trong mảng "steps" (tối đa 4 bước).
+            - Chỉ dùng skillId có trong danh sách sau:
+            $skillsCatalog
+
+            Hồ sơ ký ức về sếp: $memStr
+            Ghi chú hiện có: $notesStr
+        """.trimIndent()
+
+        val payload = JSONObject()
+            .put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
+            .put(
+                "contents",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", JSONArray().put(JSONObject().put("text", userText)))
+                )
+            )
+            .put(
+                "generationConfig",
+                JSONObject().put("responseMimeType", "application/json")
+            )
+
+        callSimpleGenerate(apiKey, payload).mapCatching { raw ->
+            val cleaned = raw
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+            JSONObject(cleaned)
+        }
+    }
+
     private fun callSimpleGenerate(apiKey: String, payload: JSONObject): Result<String> {
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
         val request = Request.Builder()

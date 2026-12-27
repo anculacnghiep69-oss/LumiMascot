@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -44,6 +46,8 @@ import androidx.compose.material.icons.filled.FamilyRestroom
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -60,6 +64,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -76,6 +81,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -101,21 +107,26 @@ import com.lumimascot.app.skills.FamilyPingSkill
 import com.lumimascot.app.skills.FindDeviceRingSkill
 import com.lumimascot.app.skills.FlashlightSkill
 import com.lumimascot.app.skills.FocusTimerSkill
+import com.lumimascot.app.skills.LiveInterpreterSkill
+import com.lumimascot.app.skills.MeetingSecretarySkill
 import com.lumimascot.app.skills.NotificationDigestSkill
 import com.lumimascot.app.skills.QuickNoteSkill
 import com.lumimascot.app.skills.ReminderSkill
-import com.lumimascot.app.skills.RoutineSkill
 import com.lumimascot.app.skills.ScamShieldSkill
+import com.lumimascot.app.skills.SmartDraftSkill
 import com.lumimascot.app.skills.TimeCapsuleSkill
 import com.lumimascot.app.skills.VisionEyeSkill
 import com.lumimascot.app.skills.VolumeControlSkill
 import com.lumimascot.app.skills.WebSearchSkill
+import com.lumimascot.app.system.ClapFinderEngine
 import com.lumimascot.app.system.LumiNotificationListenerService
 import com.lumimascot.app.system.ShakeDetector
 import com.lumimascot.app.system.SixthSenseMonitor
+import com.lumimascot.app.ui.components.LumiExecutiveDeskStage
 import com.lumimascot.app.ui.components.MascotAvatar
 import com.lumimascot.app.ui.theme.LumiMascotTheme
 import com.lumimascot.app.voice.VoiceManager
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 
@@ -137,27 +148,31 @@ class MainActivity : ComponentActivity() {
     private lateinit var brain: MascotBrain
     private var shakeDetector: ShakeDetector? = null
     private var sixthSenseMonitor: SixthSenseMonitor? = null
+    private var clapFinderEngine: ClapFinderEngine? = null
 
     private val voiceEnabledState = mutableStateOf(true)
     private val partialSpeechState = mutableStateOf("")
     private val relayStatusState = mutableStateOf("Chưa kết nối Family Relay (đang dùng chế độ mô phỏng cục bộ)")
     private val relayConnectedState = mutableStateOf(false)
     private val liveMessages = mutableStateListOf<ChatBubble>()
+    private val personalMemoriesState = mutableStateListOf<String>()
 
-    private var pendingStartListeningAfterPermission = false
+    private var pendingMicAction: String? = null // "voice" | "clap"
     private var pendingVisionPrompt = "Hãy nhìn bức ảnh này, mô tả và giải thích hữu ích nhất bằng tiếng Việt."
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
         val micGranted = grants[Manifest.permission.RECORD_AUDIO] == true
-        if (micGranted && pendingStartListeningAfterPermission) {
-            pendingStartListeningAfterPermission = false
-            startVoiceCapture()
+        if (micGranted) {
+            when (pendingMicAction) {
+                "voice" -> startVoiceCapture()
+                "clap" -> enableClapFinderInternal(true)
+            }
         }
+        pendingMicAction = null
     }
 
-    // Mắt Thần AI Camera Capture (không cần quyền lưu trữ rườm rà)
     private val visionCameraLauncher = registerForActivityResult(
         ActivityResultContracts.TakePicturePreview()
     ) { bitmap: Bitmap? ->
@@ -173,10 +188,14 @@ class MainActivity : ComponentActivity() {
 
         prefs = LumiPreferences(this)
         voiceEnabledState.value = prefs.voiceReplyEnabled
+        personalMemoriesState.addAll(prefs.getPersonalMemories())
+
         MascotStateBus.restoreAffection(prefs.affectionScore)
         MascotStateBus.setAutoReadNotifications(prefs.autoReadNotifications)
         MascotStateBus.setScamShieldEnabled(prefs.scamShieldEnabled)
         MascotStateBus.setSixthSenseEnabled(prefs.sixthSenseEnabled)
+        MascotStateBus.setClapFinderEnabled(prefs.clapFinderEnabled)
+        MascotStateBus.setGeminiConnected(prefs.geminiApiKey.isNotBlank())
         runCatching { MascotSuitStyle.valueOf(prefs.suitStyleName) }
             .onSuccess { MascotStateBus.restoreSuitStyle(it) }
         runCatching { MascotRenderMode.valueOf(prefs.renderModeName) }
@@ -185,7 +204,7 @@ class MainActivity : ComponentActivity() {
         voiceManager = VoiceManager(this)
         geminiClient = GeminiClient(apiKeyProvider = { prefs.geminiApiKey })
 
-        // Nghe thông báo đến: BÁO ĐỘNG ĐỎ ngay nếu Khiên Chống Lừa Đảo phát hiện dấu hiệu scam!
+        // Khiên chống lừa đảo 24/7 trên mọi thông báo Zalo/SMS đến
         LumiNotificationListenerService.onLiveNotificationArrived = { notif ->
             if (notif.scamScore >= 60 && prefs.scamShieldEnabled) {
                 val warn = "Cảnh báo lừa đảo từ ${notif.appName}! Phát hiện dấu hiệu: ${notif.scamReason}. Sếp tuyệt đối không bấm link và không đọc mã OTP!"
@@ -197,18 +216,23 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // Lắc điện thoại để đánh thức Lumi
+        // Lắc điện thoại đánh thức Lumi
         shakeDetector = ShakeDetector(this) {
-            val greet = "Ối trời ơi! Sếp lắc nhẹ thôi kẻo lệch cà vạt của em! Sếp cần gì ạ?"
+            val greet = "Ối! Sếp lắc nhẹ thôi kẻo đổ cốc cà phê trên bàn em! Sếp cần gì ạ?"
             MascotStateBus.updateMood(MascotMood.HAPPY, greet)
             voiceManager.speak(greet, MascotMood.HAPPY, voiceEnabledState.value)
         }
 
-        // Giác quan thứ 6 (Ánh sáng môi trường + Nhiệt độ pin thực tế)
+        // Giác quan thứ 6 (Ánh sáng môi trường + Nhiệt độ pin)
         sixthSenseMonitor = SixthSenseMonitor(this) { alertMsg, mood ->
             MascotStateBus.updateMood(mood, alertMsg)
             liveMessages.add(ChatBubble(isUser = false, text = "🔮 $alertMsg"))
             voiceManager.speak(alertMsg, mood, voiceEnabledState.value)
+        }
+
+        // Cảm biến VỖ TAY 2 CÁI TÌM MÁY RẢNH TAY (không cần chạm vào điện thoại!)
+        clapFinderEngine = ClapFinderEngine(this, lifecycleScope) {
+            triggerHandsFreeFoundAlert()
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -217,14 +241,19 @@ class MainActivity : ComponentActivity() {
             permissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
         }
 
-        lateinit var registry: SkillRegistry
-        registry = SkillRegistry().apply {
+        val registry = SkillRegistry().apply {
+            register(
+                LiveInterpreterSkill(geminiClient) { translated, locale ->
+                    voiceManager.speakInLocale(translated, locale, voiceEnabledState.value)
+                }
+            )
+            register(MeetingSecretarySkill(geminiClient, prefs))
+            register(SmartDraftSkill(geminiClient, prefs))
             register(VisionEyeSkill { prompt -> launchVisionEye(prompt) })
             register(CouncilOfMindsSkill(geminiClient))
             register(ScamShieldSkill(geminiClient))
             register(TimeCapsuleSkill(prefs))
             register(FindDeviceRingSkill(lifecycleScope))
-            register(RoutineSkill { registry })
             register(NotificationDigestSkill())
             register(CommunicationSkill())
             register(FlashlightSkill())
@@ -249,17 +278,22 @@ class MainActivity : ComponentActivity() {
         brain = MascotBrain(
             registry = registry,
             geminiClient = geminiClient,
-            notesProvider = { prefs.getNotes() }
+            notesProvider = { prefs.getNotes() },
+            personalMemoriesProvider = { prefs.getPersonalMemories() },
+            onLearnedPersonalMemory = { newFact ->
+                val updated = prefs.addPersonalMemory(newFact)
+                personalMemoriesState.clear()
+                personalMemoriesState.addAll(updated)
+            }
         )
 
         liveMessages.add(
             ChatBubble(
                 isUser = false,
-                text = "Xin chào sếp! Chào mừng đến với Lumi v4.0 SIÊU CẤP 🎩✨\n" +
-                    "• Đồ họa KÉP: Pixar 3D tách nền sắc nét + Mô hình 3D thật xoay tự do 360°!\n" +
-                    "• 👁️ Mắt Thần AI: Giơ camera hỏi bất cứ thứ gì (bài tập, hóa đơn, tài liệu).\n" +
-                    "• 🏛️ Hội đồng 3 Chuyên gia AI tranh luận đa chiều.\n" +
-                    "• 🛡️ Khiên Chống Lừa Đảo 24/7 + 🔮 Giác quan thứ 6 + ⏳ Hộp Thời Gian!"
+                text = "Xin chào sếp! Chào mừng đến văn phòng riêng của Trợ lý Lumi v5.0 🎩🖥️\n" +
+                    "• Bộ Não Tự Chủ Đa Bước: Giao 1 câu phức tạp, em tự chia bước & thực thi liên hoàn!\n" +
+                    "• 🌐 Phiên dịch Cabin 2 chiều (nói tiếng Anh/Nhật/Hàn/Trung chuẩn bản xứ).\n" +
+                    "• 🎙️ Thư ký Họp AI + ✍️ Soạn thảo tự copy Clipboard + 👏 Vỗ tay 2 cái tìm máy rảnh tay!"
             )
         )
 
@@ -295,8 +329,10 @@ class MainActivity : ComponentActivity() {
             LumiMascotTheme {
                 LumiAppRoot(
                     prefs = prefs,
+                    geminiClient = geminiClient,
                     relayClient = relayClient,
                     messages = liveMessages,
+                    personalMemories = personalMemoriesState,
                     partialSpeech = partialSpeechState.value,
                     voiceEnabled = voiceEnabledState.value,
                     relayConnected = relayConnectedState.value,
@@ -352,6 +388,17 @@ class MainActivity : ComponentActivity() {
                         prefs.sixthSenseEnabled = enabled
                         MascotStateBus.setSixthSenseEnabled(enabled)
                     },
+                    onToggleClapFinder = { enabled ->
+                        requestToggleClapFinder(enabled)
+                    },
+                    onApiKeyVerified = { reply ->
+                        MascotStateBus.setGeminiConnected(true)
+                        voiceManager.speak(reply, MascotMood.HAPPY, voiceEnabledState.value)
+                    },
+                    onClearMemories = {
+                        prefs.clearPersonalMemories()
+                        personalMemoriesState.clear()
+                    },
                     onConnectRelay = {
                         relayClient.connect(prefs.backendUrl, prefs.familyId, prefs.deviceId)
                     },
@@ -370,6 +417,67 @@ class MainActivity : ComponentActivity() {
 
         if (intent?.getBooleanExtra(EXTRA_AUTO_LISTEN, false) == true) {
             toggleVoiceListening()
+        }
+    }
+
+    /**
+     * Phản ứng RẢNH TAY khi nghe thấy 2 tiếng VỖ TAY liên tiếp:
+     * Chớp đèn pin SOS + Đổ chuông + Lumi gọi to "Sếp ơi em ở ngay đây nè!"
+     */
+    private fun triggerHandsFreeFoundAlert() {
+        val shout = "Sếp ơi! Em ở ngay đây nè! Nghe tiếng vỗ tay của sếp là em lên tiếng liền!"
+        MascotStateBus.updateMood(MascotMood.ALERT, "👏 $shout")
+        liveMessages.add(ChatBubble(isUser = false, text = "👏 [Tìm máy rảnh tay] $shout"))
+        voiceManager.speak(shout, MascotMood.ALERT, enabled = true)
+
+        lifecycleScope.launch {
+            // Đổ chuông nhẹ 3.5 giây + nhấp nháy đèn pin 6 nhịp để dễ nhìn thấy trong bóng tối
+            val ringtone = runCatching {
+                val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                RingtoneManager.getRingtone(applicationContext, uri)?.also { rt ->
+                    rt.audioAttributes = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .build()
+                    rt.play()
+                }
+            }.getOrNull()
+
+            repeat(6) { idx ->
+                FlashlightSkill.setTorch(this@MainActivity, idx % 2 == 0)
+                delay(380L)
+            }
+            FlashlightSkill.setTorch(this@MainActivity, false)
+            delay(1000L)
+            runCatching { ringtone?.stop() }
+        }
+    }
+
+    private fun requestToggleClapFinder(enabled: Boolean) {
+        if (!enabled) {
+            enableClapFinderInternal(false)
+            return
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pendingMicAction = "clap"
+            permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+            return
+        }
+        enableClapFinderInternal(true)
+    }
+
+    private fun enableClapFinderInternal(enabled: Boolean) {
+        prefs.clapFinderEnabled = enabled
+        MascotStateBus.setClapFinderEnabled(enabled)
+        if (enabled) {
+            val started = clapFinderEngine?.start() == true
+            if (started) {
+                val msg = "👏 Đã bật Tìm máy Rảnh tay! Bất cứ khi nào quên máy ở đâu, sếp chỉ cần VỖ TAY 2 CÁI liên tiếp là em chớp đèn pin và gọi to ngay!"
+                liveMessages.add(ChatBubble(isUser = false, text = msg))
+                voiceManager.speak(msg, MascotMood.HAPPY, voiceEnabledState.value)
+            }
+        } else {
+            clapFinderEngine?.stop()
         }
     }
 
@@ -433,6 +541,9 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         shakeDetector?.start()
         sixthSenseMonitor?.start()
+        if (prefs.clapFinderEnabled && !MascotStateBus.state.value.isListening) {
+            clapFinderEngine?.start()
+        }
     }
 
     override fun onPause() {
@@ -452,13 +563,16 @@ class MainActivity : ComponentActivity() {
         val cleaned = text.trim()
         if (cleaned.isEmpty()) return
         liveMessages.add(ChatBubble(isUser = true, text = cleaned))
-        MascotStateBus.updateMood(MascotMood.WORKING, "Đang xử lý: $cleaned...")
+        MascotStateBus.updateMood(MascotMood.WORKING, "🧠 Đang lập kế hoạch tự chủ...")
 
         lifecycleScope.launch {
             val result = brain.handleUserInput(this@MainActivity, cleaned)
             MascotStateBus.updateMood(result.mood, result.replyText)
             liveMessages.add(ChatBubble(isUser = false, text = result.replyText))
-            voiceManager.speak(result.replyText, result.mood, voiceEnabledState.value)
+            // Nếu skill đã tự đọc bằng giọng ngoại ngữ (Phiên dịch Cabin) thì không đọc đè tiếng Việt
+            if (result.metadata["spokenExternally"] != "true") {
+                voiceManager.speak(result.replyText, result.mood, voiceEnabledState.value)
+            }
         }
     }
 
@@ -466,11 +580,12 @@ class MainActivity : ComponentActivity() {
         if (MascotStateBus.state.value.isListening) {
             voiceManager.stopListening()
             partialSpeechState.value = ""
+            if (prefs.clapFinderEnabled) clapFinderEngine?.start()
             return
         }
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            pendingStartListeningAfterPermission = true
+            pendingMicAction = "voice"
             permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
             return
         }
@@ -479,7 +594,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startVoiceCapture() {
-        partialSpeechState.value = "Đang nghe..."
+        // Tạm nhường Micro từ ClapFinder sang SpeechRecognizer để không xung đột phần cứng
+        clapFinderEngine?.stop()
+        partialSpeechState.value = "Đang nghe sếp nói..."
         voiceManager.startListening(
             onPartialResult = { partial ->
                 partialSpeechState.value = partial
@@ -487,10 +604,12 @@ class MainActivity : ComponentActivity() {
             },
             onFinalResult = { spoken ->
                 partialSpeechState.value = ""
+                if (prefs.clapFinderEnabled) clapFinderEngine?.start()
                 executeUserCommand(spoken)
             },
             onError = { errMsg ->
                 partialSpeechState.value = ""
+                if (prefs.clapFinderEnabled) clapFinderEngine?.start()
                 MascotStateBus.updateMood(MascotMood.ALERT, errMsg)
                 liveMessages.add(ChatBubble(isUser = false, text = errMsg))
             }
@@ -502,6 +621,7 @@ class MainActivity : ComponentActivity() {
         LumiNotificationListenerService.onLiveNotificationArrived = null
         shakeDetector?.stop()
         sixthSenseMonitor?.stop()
+        clapFinderEngine?.stop()
         if (::voiceManager.isInitialized) voiceManager.release()
         if (::relayClient.isInitialized) relayClient.disconnect()
     }
@@ -531,8 +651,10 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun LumiAppRoot(
     prefs: LumiPreferences,
+    geminiClient: GeminiClient,
     relayClient: FamilyRelayClient,
     messages: List<ChatBubble>,
+    personalMemories: List<String>,
     partialSpeech: String,
     voiceEnabled: Boolean,
     relayConnected: Boolean,
@@ -550,6 +672,9 @@ private fun LumiAppRoot(
     onToggleAutoReadNotif: (Boolean) -> Unit,
     onToggleScamShield: (Boolean) -> Unit,
     onToggleSixthSense: (Boolean) -> Unit,
+    onToggleClapFinder: (Boolean) -> Unit,
+    onApiKeyVerified: (String) -> Unit,
+    onClearMemories: () -> Unit,
     onConnectRelay: () -> Unit,
     onDisconnectRelay: () -> Unit,
     onRemoteFamilySkill: (skillId: String, reason: String) -> Unit
@@ -563,20 +688,20 @@ private fun LumiAppRoot(
                 NavigationBarItem(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    icon = { Icon(Icons.Filled.SmartToy, contentDescription = "Lumi") },
-                    label = { Text("Lumi 3D") }
+                    icon = { Icon(Icons.Filled.SmartToy, contentDescription = "Văn phòng Lumi") },
+                    label = { Text("Văn phòng AI") }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
                     icon = { Icon(Icons.Filled.AutoAwesome, contentDescription = "Siêu Năng Lực") },
-                    label = { Text("17 Siêu Kỹ Năng") }
+                    label = { Text("Siêu Năng Lực") }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    icon = { Icon(Icons.Filled.FamilyRestroom, contentDescription = "Gia đình") },
-                    label = { Text("Gia đình & Khiên") }
+                    icon = { Icon(Icons.Filled.FamilyRestroom, contentDescription = "AI & Gia đình") },
+                    label = { Text("AI & Gia đình") }
                 )
             }
         }
@@ -599,7 +724,8 @@ private fun LumiAppRoot(
                     onSelectRenderMode = onSelectRenderMode,
                     onPetMascot = onPetMascot,
                     onToggleOverlay = onToggleOverlay,
-                    hasOverlayPermission = hasOverlayPermission
+                    hasOverlayPermission = hasOverlayPermission,
+                    onOpenAiSetup = { selectedTab = 2 }
                 )
                 1 -> SkillsShowcaseTab(
                     onTrySkill = { command ->
@@ -609,13 +735,18 @@ private fun LumiAppRoot(
                 )
                 2 -> FamilyAndAiSettingsTab(
                     prefs = prefs,
+                    geminiClient = geminiClient,
                     relayClient = relayClient,
+                    personalMemories = personalMemories,
                     relayConnected = relayConnected,
                     relayStatus = relayStatus,
                     onOpenNotificationAccess = onOpenNotificationAccess,
                     onToggleAutoReadNotif = onToggleAutoReadNotif,
                     onToggleScamShield = onToggleScamShield,
                     onToggleSixthSense = onToggleSixthSense,
+                    onToggleClapFinder = onToggleClapFinder,
+                    onApiKeyVerified = onApiKeyVerified,
+                    onClearMemories = onClearMemories,
                     onConnectRelay = onConnectRelay,
                     onDisconnectRelay = onDisconnectRelay,
                     onRemoteFamilySkill = { skillId, reason ->
@@ -641,7 +772,8 @@ private fun AssistantTab(
     onSelectRenderMode: (MascotRenderMode) -> Unit,
     onPetMascot: () -> Unit,
     onToggleOverlay: (Boolean) -> Unit,
-    hasOverlayPermission: () -> Boolean
+    hasOverlayPermission: () -> Boolean,
+    onOpenAiSetup: () -> Unit
 ) {
     val liveState by MascotStateBus.state.collectAsState()
     val listState = rememberLazyListState()
@@ -659,113 +791,115 @@ private fun AssistantTab(
             .fillMaxSize()
             .padding(horizontal = 14.dp, vertical = 8.dp)
     ) {
-        // Sân khấu 3D Kép (Pixar 3D Studio + Mô hình 3D thật xoay 360°)
+        // Sân khấu chính: Bàn làm việc 3D 60fps HOẶC 3D Xoay 360° HOẶC Pixar 3D
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
             shape = RoundedCornerShape(22.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    MascotAvatar(
-                        mood = liveState.mood,
-                        size = 136.dp,
-                        isListening = liveState.isListening,
-                        isSpeaking = liveState.isSpeaking,
-                        suitStyle = liveState.suitStyle,
-                        renderMode = liveState.renderMode,
-                        enableTouch360 = true,
-                        autoSpin360 = autoSpin360,
-                        modifier = Modifier.clickable {
-                            if (liveState.renderMode == MascotRenderMode.PIXAR_3D) onPetMascot()
-                        }
-                    )
-                    Column(
-                        modifier = Modifier
-                            .padding(start = 10.dp)
-                            .weight(1f)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "Lumi 3D v4.0",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 18.sp
-                            )
-                            IconButton(onClick = { onToggleVoiceReply(!voiceEnabled) }) {
-                                Icon(
-                                    imageVector = if (voiceEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
-                                    contentDescription = "Bật/tắt giọng nói",
-                                    tint = if (voiceEnabled) MaterialTheme.colorScheme.primary else Color.Gray
-                                )
-                            }
-                        }
-
-                        Text(
-                            text = "${liveState.mood.labelVi} • ❤️ ${liveState.affectionScore} • 🛡️ ${if (liveState.scamShieldEnabled) "Khiên Bật" else "Tắt"}",
-                            fontSize = 11.sp,
-                            color = Color(0xFF475569)
-                        )
-                        Text(
-                            text = "🌡️ ${liveState.batteryTempC}°C  •  💡 ${liveState.ambientLux.toInt()} lux",
-                            fontSize = 11.sp,
-                            color = Color(0xFF0EA5E9),
-                            fontWeight = FontWeight.Medium
-                        )
-
-                        if (liveState.focusRemainingSeconds > 0) {
+            Column(modifier = Modifier.padding(10.dp)) {
+                if (liveState.renderMode == MascotRenderMode.EXECUTIVE_DESK) {
+                    val statusTag = when {
+                        liveState.focusRemainingSeconds > 0 -> {
                             val m = liveState.focusRemainingSeconds / 60
                             val s = liveState.focusRemainingSeconds % 60
+                            String.format("🔥 %02d:%02d", m, s)
+                        }
+                        liveState.clapFinderEnabled -> "👏 Tìm máy: Bật"
+                        liveState.geminiConnected -> "🧠 Gemini AI: Sẵn sàng"
+                        else -> "⚠️ Chạm gắn AI Key"
+                    }
+                    LumiExecutiveDeskStage(
+                        mood = liveState.mood,
+                        suitStyle = liveState.suitStyle,
+                        isListening = liveState.isListening,
+                        isSpeaking = liveState.isSpeaking,
+                        height = 195.dp,
+                        statusBadge = statusTag,
+                        onPet = onPetMascot
+                    )
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        MascotAvatar(
+                            mood = liveState.mood,
+                            size = 136.dp,
+                            isListening = liveState.isListening,
+                            isSpeaking = liveState.isSpeaking,
+                            suitStyle = liveState.suitStyle,
+                            renderMode = liveState.renderMode,
+                            enableTouch360 = true,
+                            autoSpin360 = autoSpin360,
+                            modifier = Modifier.clickable {
+                                if (liveState.renderMode == MascotRenderMode.PIXAR_3D) onPetMascot()
+                            }
+                        )
+                        Column(modifier = Modifier.padding(start = 10.dp).weight(1f)) {
+                            Text("Lumi 3D v5.0", fontWeight = FontWeight.Bold, fontSize = 17.sp)
                             Text(
-                                text = String.format("🔥 Pomodoro: %02d:%02d", m, s),
+                                text = if (liveState.renderMode == MascotRenderMode.TRUE_360_3D) {
+                                    "👆 Vuốt trực tiếp lên Lumi để xoay 360°!"
+                                } else {
+                                    "Chạm vào Lumi để vuốt ve nhé ✨"
+                                },
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
                                 color = Color(0xFF4F46E5)
                             )
-                        } else if (liveState.renderMode == MascotRenderMode.TRUE_360_3D) {
                             Text(
-                                text = "👆 Vuốt trực tiếp lên Lumi để xoay 360°!",
+                                text = "🌡️ ${liveState.batteryTempC}°C • 💡 ${liveState.ambientLux.toInt()} lux",
                                 fontSize = 11.sp,
-                                color = Color(0xFF4F46E5),
-                                fontWeight = FontWeight.Medium
+                                color = Color(0xFF475569)
                             )
-                        }
-
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Button(
-                                onClick = {
-                                    onToggleOverlay(true)
-                                    if (hasOverlayPermission()) MascotStateBus.setOverlayActive(true)
-                                },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(
-                                    if (liveState.overlayActive) "✨ Đang nổi" else "Thả màn hình",
-                                    fontSize = 12.sp
-                                )
-                            }
-                            if (liveState.overlayActive) {
-                                OutlinedButton(
-                                    onClick = { onToggleOverlay(false) },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                                ) {
-                                    Text("Thu về", fontSize = 12.sp)
-                                }
-                            }
                         }
                     }
                 }
 
                 Spacer(modifier = Modifier.height(6.dp))
 
-                // Thanh chuyển chế độ đồ họa 3D (Pixar 3D / 3D Xoay 360°) & Tự xoay
+                // Hàng điều khiển nhanh: Thả ra màn hình + Trạng thái AI Key + Bật/tắt Loa
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Button(
+                        onClick = {
+                            onToggleOverlay(true)
+                            if (hasOverlayPermission()) MascotStateBus.setOverlayActive(true)
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (liveState.overlayActive) "✨ Đang nổi" else "Thả ra màn hình", fontSize = 12.sp)
+                    }
+                    if (liveState.overlayActive) {
+                        OutlinedButton(
+                            onClick = { onToggleOverlay(false) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text("Thu về", fontSize = 12.sp)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onOpenAiSetup,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            if (liveState.geminiConnected) "✅ AI Bật" else "🔑 Gắn Key AI",
+                            fontSize = 12.sp,
+                            color = if (liveState.geminiConnected) Color(0xFF15803D) else Color(0xFFD97706)
+                        )
+                    }
+                    IconButton(onClick = { onToggleVoiceReply(!voiceEnabled) }) {
+                        Icon(
+                            imageVector = if (voiceEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                            contentDescription = "Bật/tắt giọng nói",
+                            tint = if (voiceEnabled) MaterialTheme.colorScheme.primary else Color.Gray
+                        )
+                    }
+                }
+
+                // Thanh chọn Chế độ 3D + 3 Bộ Vest
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(MascotRenderMode.entries) { mode ->
                         FilterChip(
@@ -779,7 +913,7 @@ private fun AssistantTab(
                             FilterChip(
                                 selected = autoSpin360,
                                 onClick = { autoSpin360 = !autoSpin360 },
-                                label = { Text(if (autoSpin360) "🔄 Tự xoay: Bật" else "✋ Vuốt tay", fontSize = 11.sp) }
+                                label = { Text(if (autoSpin360) "🔄 Tự xoay" else "✋ Vuốt tay", fontSize = 11.sp) }
                             )
                         }
                     }
@@ -796,14 +930,14 @@ private fun AssistantTab(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // Dải siêu năng lực 1 chạm
+        // Dải Siêu Năng Lực kỷ nguyên AI (không còn các lệnh tầm thường!)
         val quickPrompts = listOf(
+            "⚡ Nhiệm vụ Đa bước" to "Tạo kế hoạch ôn tiếng Anh 15 phút cho con, lưu vào sổ tay, rồi đặt lịch nhắc sau 1 phút",
+            "🌐 Phiên dịch Anh" to "Dịch sang tiếng Anh: Rất vui được gặp và hợp tác với bạn hôm nay",
+            "✍️ Soạn & Copy Zalo" to "Viết giúp tôi tin nhắn từ chối khéo lời mời đi nhậu tối nay vì bận việc gia đình",
+            "🏛️ Hội đồng 3 AI" to "Họp hội đồng về việc xây dựng thói quen đọc sách mỗi ngày cho trẻ nhỏ",
             "👁️ Mắt Thần AI" to "Mở mắt thần nhìn cái này",
-            "🏛️ Họp Hội Đồng AI" to "Họp hội đồng về việc quản lý thời gian cho con dùng điện thoại",
-            "🛡️ Quét Lừa Đảo" to "Kiểm tra lừa đảo: Bạn trúng thưởng xe máy, bấm link bit.ly và đọc mã OTP để nhận quà",
-            "⏳ Hộp Thời Gian" to "Mở hộp thời gian",
-            "☀️ Chào buổi sáng" to "Chào buổi sáng",
-            "🔔 Tìm máy" to "Đổ chuông tìm máy"
+            "🛡️ Quét Lừa Đảo" to "Kiểm tra lừa đảo: Công an gọi yêu cầu tải app VNeID file apk và gửi mã OTP"
         )
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(quickPrompts) { (label, cmd) ->
@@ -859,7 +993,6 @@ private fun AssistantTab(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // Thanh nhập lệnh + Nút Micro + Nút Mắt Thần AI Camera
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -900,7 +1033,7 @@ private fun AssistantTab(
             OutlinedTextField(
                 value = inputText,
                 onValueChange = { inputText = it },
-                placeholder = { Text("Nói, chụp ảnh hoặc gõ lệnh...") },
+                placeholder = { Text("Giao nhiệm vụ đa bước cho Lumi...") },
                 singleLine = true,
                 modifier = Modifier.weight(1f)
             )
@@ -926,23 +1059,18 @@ private fun AssistantTab(
 private fun SkillsShowcaseTab(onTrySkill: (String) -> Unit) {
     val skills = remember {
         listOf(
-            SkillShowcaseItem("👁️", "Mắt Thần AI — Gemini Vision (MỚI)", "Giơ camera giải bài tập cho con, dịch tài liệu tiếng Anh, đọc hóa đơn & nói thành tiếng", "Mở mắt thần nhìn cái này"),
-            SkillShowcaseItem("🏛️", "Hội Đồng 3 Chuyên Gia AI (MỚI)", "Phân thân thành Chiến lược gia + Tâm lý gia + Kẻ phản biện tranh luận mọi quyết định khó", "Họp hội đồng về việc đầu tư kỹ năng AI cho gia đình"),
-            SkillShowcaseItem("🛡️", "Khiên Chống Lừa Đảo 24/7 (MỚI)", "Tự động quét tin nhắn Zalo/SMS đến & cảnh báo đỏ ngay nếu phát hiện chiêu trò lừa đảo", "Kiểm tra lừa đảo: Công an yêu cầu tải file apk xác minh VNeID và gửi mã OTP"),
-            SkillShowcaseItem("⏳", "Hộp Thời Gian Ký Ức (MỚI)", "Niêm phong lời nhắn gửi tương lai cho bản thân & con cái theo dòng thời gian cuộc đời", "Hộp thời gian: Hôm nay gia đình bắt đầu dùng trợ lý AI Lumi 3D"),
-            SkillShowcaseItem("🔔", "Chuông Tìm Máy Từ Xa (MỚI)", "Đổ chuông báo thức vang lớn 5 giây để tìm điện thoại bỏ quên (kể cả máy con)", "Đổ chuông tìm máy"),
-            SkillShowcaseItem("⚡", "Kịch bản Chào buổi sáng", "1 lệnh chạy liên hoàn: báo ngày giờ + pin/GPS + đọc sổ tay ghi chú + chúc ngày mới", "Chào buổi sáng"),
-            SkillShowcaseItem("🎯", "Kịch bản Làm việc Sâu", "Tự tắt tiếng loa tránh phân tâm + bật đồng hồ Pomodoro 25p trên linh vật nổi", "Chế độ làm việc"),
-            SkillShowcaseItem("📩", "Đọc Thông báo Zalo / SMS", "Đọc và tóm tắt tin nhắn mới đến — hỗ trợ tự động đọc to khi đang lái xe", "Đọc thông báo mới"),
-            SkillShowcaseItem("📞", "Gọi điện & Soạn SMS giọng nói", "Quay số hoặc soạn sẵn tin nhắn SMS chỉ với 1 chạm xác nhận", "Gọi 0912345678"),
-            SkillShowcaseItem("🌙", "Kịch bản Đi ngủ", "Tắt âm lượng + tắt đèn pin + chuyển Lumi sang trạng thái ngủ chúc ngủ ngon", "Chế độ đi ngủ"),
-            SkillShowcaseItem("🔦", "Bật / Tắt Đèn pin", "Điều khiển đèn flash trực tiếp bằng giọng nói hoặc ngay trên linh vật nổi", "Bật đèn pin"),
-            SkillShowcaseItem("📱", "Mở nhanh Ứng dụng", "Mở YouTube, Zalo, Google Maps, Camera, Cài đặt hoặc app bất kỳ", "Mở YouTube"),
-            SkillShowcaseItem("🔊", "Điều khiển Âm lượng", "Tăng, giảm, đặt mức vừa phải hoặc tắt tiếng loa điện thoại", "Tăng âm lượng"),
-            SkillShowcaseItem("🔥", "Tập trung Pomodoro", "Đếm ngược hiển thị ngay trên đầu linh vật nổi & chúc mừng bằng giọng nói", "Tập trung 25 phút"),
-            SkillShowcaseItem("🗺️", "Tìm kiếm & Chỉ đường", "Tìm địa điểm trên Google Maps, video YouTube hoặc tìm Google", "Tìm quán cà phê gần đây"),
-            SkillShowcaseItem("🧠", "Sổ tay & Trí nhớ dài hạn", "Lưu ghi chú dài hạn và tự nạp vào bộ não Gemini AI", "Ghi chú mua sữa và trái cây"),
-            SkillShowcaseItem("👨‍👧", "An toàn Gia đình (Bố/Mẹ ↔ Con)", "Kiểm tra máy hiện tại + gọi linh vật máy con kiểm tra & bật định vị GPS", "An toàn gia đình")
+            SkillShowcaseItem("⚡", "Bộ Não Tự Chủ Đa Bước (MỚI)", "Giao 1 mục tiêu phức tạp -> Lumi tự chia nhỏ 2-4 bước và tự thực thi liên hoàn từ A đến Z", "Lập kế hoạch tập thể dục 15 phút mỗi sáng, lưu vào sổ tay và đặt lịch nhắc sau 1 phút"),
+            SkillShowcaseItem("🌐", "Phiên Dịch Cabin 2 Chiều (MỚI)", "Dịch mượt sang Anh / Nhật / Hàn / Trung và PHÁT ÂM TRỰC TIẾP bằng giọng bản xứ", "Dịch sang tiếng Anh: Xin chào, tôi rất mong được hợp tác lâu dài với công ty bạn"),
+            SkillShowcaseItem("🎙️", "Thư Ký Họp & Chốt Đầu Việc (MỚI)", "Nghe/đọc nội dung trao đổi dài -> tự rút ra 3 ý chính + danh sách đầu việc & lưu sổ tay", "Tóm tắt cuộc họp: Thứ 2 chốt báo giá khách hàng Nam, thứ 4 giao bản thiết kế, giao Minh phụ trách kiểm tra"),
+            SkillShowcaseItem("✍️", "Soạn Thảo & Tự Copy Clipboard (MỚI)", "Soạn tin nhắn Zalo, email, đơn xin phép theo phong cách của sếp và copy sẵn để dán ngay", "Viết giúp tin nhắn xin phép cô giáo cho bé nghỉ học hôm nay vì hơi sốt nhẹ"),
+            SkillShowcaseItem("🧠", "Trí Nhớ Tự Học Về Sếp (MỚI)", "Tự động trích xuất và nhớ mãi thông tin cá nhân/gia đình sếp nhắc tới để phục vụ chuẩn gu", "Tôi tên Minh, con trai tôi tên Bo 8 tuổi, hãy nhớ giúp tôi nhé"),
+            SkillShowcaseItem("👁️", "Mắt Thần AI — Camera Vision", "Chụp bài tập của con, hóa đơn, nhãn thuốc, tài liệu tiếng Anh -> phân tích & đọc kết quả", "Mở mắt thần nhìn cái này"),
+            SkillShowcaseItem("🏛️", "Hội Đồng 3 Chuyên Gia AI", "Phân thân thành Chiến lược gia + Tâm lý gia + Kẻ Phản biện tranh luận mọi quyết định khó", "Họp hội đồng về việc có nên đổi công việc mới lương cao hơn nhưng xa nhà"),
+            SkillShowcaseItem("🛡️", "Khiên Chống Lừa Đảo 24/7", "Tự quét tin nhắn Zalo/SMS đến (VNeID giả, đòi OTP, link lạ) và báo động đỏ bằng giọng nói", "Kiểm tra lừa đảo: Bạn được tuyển cộng tác viên việc nhẹ lương cao, bấm link bit.ly nhận thưởng"),
+            SkillShowcaseItem("⏳", "Hộp Thời Gian Ký Ức Gia Đình", "Niêm phong lời nhắn kèm ngày giờ gửi cho tương lai của bản thân và con cái", "Hộp thời gian: Chúc con trai luôn mạnh khỏe và học giỏi"),
+            SkillShowcaseItem("📩", "Đọc Thông Báo Rảnh Tay", "Đọc tin nhắn Zalo/SMS đến khi đang lái xe hoặc bận tay", "Đọc thông báo mới"),
+            SkillShowcaseItem("🔥", "Đồng Hồ Tập Trung Pomodoro", "Bám trực tiếp trên đầu linh vật nổi ở mọi ứng dụng và chúc mừng khi hết giờ", "Tập trung 25 phút"),
+            SkillShowcaseItem("👨‍👧", "Mạng Lưới Linh Vật Gia Đình", "Kết nối máy Bố/Mẹ ↔ máy Con kiểm tra định vị GPS & tìm máy con từ xa", "Kết nối linh vật máy con kiểm tra định vị")
         )
     }
 
@@ -953,12 +1081,12 @@ private fun SkillsShowcaseTab(onTrySkill: (String) -> Unit) {
     ) {
         item {
             Text(
-                text = "17 Siêu Kỹ Năng Lumi v4.0",
+                text = "Siêu Năng Lực Kỷ Nguyên AI",
                 fontWeight = FontWeight.Bold,
                 fontSize = 20.sp
             )
             Text(
-                text = "Chạm bất kỳ thẻ nào để trải nghiệm ngay sức mạnh AI tương lai của Trợ lý Lumi 3D!",
+                text = "Chạm bất kỳ thẻ nào để Trợ lý Lumi tự lập kế hoạch & thực thi ngay!",
                 fontSize = 13.sp,
                 color = Color(0xFF475569)
             )
@@ -998,20 +1126,35 @@ private fun SkillsShowcaseTab(onTrySkill: (String) -> Unit) {
 @Composable
 private fun FamilyAndAiSettingsTab(
     prefs: LumiPreferences,
+    geminiClient: GeminiClient,
     relayClient: FamilyRelayClient,
+    personalMemories: List<String>,
     relayConnected: Boolean,
     relayStatus: String,
     onOpenNotificationAccess: () -> Unit,
     onToggleAutoReadNotif: (Boolean) -> Unit,
     onToggleScamShield: (Boolean) -> Unit,
     onToggleSixthSense: (Boolean) -> Unit,
+    onToggleClapFinder: (Boolean) -> Unit,
+    onApiKeyVerified: (String) -> Unit,
+    onClearMemories: () -> Unit,
     onConnectRelay: () -> Unit,
     onDisconnectRelay: () -> Unit,
     onRemoteFamilySkill: (skillId: String, reason: String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val liveState by MascotStateBus.state.collectAsState()
-    var apiKey by remember { mutableStateOf(prefs.geminiApiKey) }
+
+    // Khởi tạo từ prefs đã lưu và cập nhật phản hồi NGAY TRONG THẺ GEMINI
+    var apiKeyInput by remember { mutableStateOf(prefs.geminiApiKey) }
+    var showApiKey by remember { mutableStateOf(false) }
+    var savedKeyMasked by remember {
+        mutableStateOf(maskApiKey(prefs.geminiApiKey))
+    }
+    var aiKeyFeedback by remember { mutableStateOf("") }
+    var aiKeyIsError by remember { mutableStateOf(false) }
+    var isTestingKey by remember { mutableStateOf(false) }
+
     var serverUrl by remember { mutableStateOf(prefs.backendUrl) }
     var familyName by remember { mutableStateOf("Gia đình của tôi") }
     var inviteCode by remember { mutableStateOf(prefs.inviteCode) }
@@ -1019,7 +1162,7 @@ private fun FamilyAndAiSettingsTab(
     var deviceId by remember { mutableStateOf(prefs.deviceId) }
     var childDeviceId by remember { mutableStateOf(prefs.targetChildDeviceId) }
     var role by remember { mutableStateOf(prefs.role) }
-    var feedbackMsg by remember { mutableStateOf("") }
+    var familyFeedback by remember { mutableStateOf("") }
 
     Column(
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1028,7 +1171,119 @@ private fun FamilyAndAiSettingsTab(
             .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
-        Text("🛡️ Khiên Chống Lừa Đảo & Giác Quan Thứ 6", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        // === 1. KẾT NỐI GOOGLE GEMINI AI (ĐẶT LÊN ĐẦU TIÊN + HIỂN THỊ TRẠNG THÁI LƯU RÕ RÀNG!) ===
+        Text("🧠 Kết nối Não bộ Google Gemini AI", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(14.dp)
+            ) {
+                // Huy hiệu trạng thái lưu thực tế từ bộ nhớ máy
+                Text(
+                    text = if (savedKeyMasked.isNotBlank()) {
+                        "✅ ĐÃ LƯU MÃ TRONG MÁY: $savedKeyMasked"
+                    } else {
+                        "⚠️ Chưa lưu Gemini API Key (đang chạy chế độ ngoại tuyến)"
+                    },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (savedKeyMasked.isNotBlank()) Color(0xFF15803D) else Color(0xFFD97706),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            if (savedKeyMasked.isNotBlank()) Color(0xFFDCFCE7) else Color(0xFFFEF3C7),
+                            RoundedCornerShape(10.dp)
+                        )
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+
+                OutlinedTextField(
+                    value = apiKeyInput,
+                    onValueChange = { apiKeyInput = it },
+                    label = { Text("Dán Google Gemini API Key (bắt đầu bằng AIza...)") },
+                    visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showApiKey = !showApiKey }) {
+                            Icon(
+                                imageVector = if (showApiKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = "Hiện/Ẩn mã"
+                            )
+                        }
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        enabled = !isTestingKey,
+                        onClick = {
+                            val cleanKey = apiKeyInput.trim()
+                            prefs.geminiApiKey = cleanKey
+                            val verifiedFromDisk = prefs.geminiApiKey
+                            savedKeyMasked = maskApiKey(verifiedFromDisk)
+                            MascotStateBus.setGeminiConnected(verifiedFromDisk.isNotBlank())
+
+                            if (verifiedFromDisk.isEmpty()) {
+                                aiKeyIsError = false
+                                aiKeyFeedback = "Đã xóa API Key khỏi máy."
+                                return@Button
+                            }
+
+                            isTestingKey = true
+                            aiKeyIsError = false
+                            aiKeyFeedback = "💾 Đã lưu mã vào bộ nhớ máy! Đang gọi kiểm tra kết nối Google Gemini..."
+                            scope.launch {
+                                val res = geminiClient.testApiKey(verifiedFromDisk)
+                                isTestingKey = false
+                                res.onSuccess { reply ->
+                                    aiKeyIsError = false
+                                    aiKeyFeedback = "✅ LƯU & KẾT NỐI THÀNH CÔNG! Lumi nói: \"$reply\""
+                                    onApiKeyVerified(reply)
+                                }.onFailure { err ->
+                                    aiKeyIsError = true
+                                    aiKeyFeedback = "💾 Đã lưu mã nhưng Google báo lỗi khi gọi thử: ${err.message}"
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (isTestingKey) "Đang kiểm tra..." else "💾 Lưu & Kiểm tra AI ngay")
+                    }
+
+                    if (savedKeyMasked.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                apiKeyInput = ""
+                                prefs.geminiApiKey = ""
+                                savedKeyMasked = ""
+                                MascotStateBus.setGeminiConnected(false)
+                                aiKeyIsError = false
+                                aiKeyFeedback = "Đã xóa API Key."
+                            }
+                        ) {
+                            Text("Xóa")
+                        }
+                    }
+                }
+
+                if (aiKeyFeedback.isNotBlank()) {
+                    Text(
+                        text = aiKeyFeedback,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (aiKeyIsError) Color(0xFFDC2626) else Color(0xFF15803D)
+                    )
+                }
+            }
+        }
+
+        // === 2. CẢM BIẾN THÔNG MINH & BẢO VỆ 24/7 ===
+        Text("👏 Tìm Máy Rảnh Tay & Khiên Bảo Vệ", fontWeight = FontWeight.Bold, fontSize = 18.sp)
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
@@ -1044,9 +1299,28 @@ private fun FamilyAndAiSettingsTab(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Khiên Chống Lừa Đảo 24/7", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text("👏 Vỗ tay 2 cái tìm máy (Rảnh tay)", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                         Text(
-                            "Tự quét tin nhắn Zalo/SMS đến (VNeID giả, đòi OTP, link lạ) và báo động đỏ bằng giọng nói (đã chặn: ${liveState.scamAlertsCount}).",
+                            "Không cần chạm điện thoại! Vỗ tay 2 cái liên tiếp, Lumi tự chớp đèn pin + đổ chuông + gọi to vị trí.",
+                            fontSize = 12.sp,
+                            color = Color(0xFF475569)
+                        )
+                    }
+                    Switch(
+                        checked = liveState.clapFinderEnabled,
+                        onCheckedChange = { onToggleClapFinder(it) }
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("🛡️ Khiên Chống Lừa Đảo 24/7", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text(
+                            "Tự quét tin nhắn Zalo/SMS đến (VNeID giả, đòi OTP, link lạ) — đã chặn: ${liveState.scamAlertsCount}.",
                             fontSize = 12.sp,
                             color = Color(0xFF475569)
                         )
@@ -1063,9 +1337,9 @@ private fun FamilyAndAiSettingsTab(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Giác Quan Thứ 6 (Ánh sáng & Nhiệt độ)", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text("🔮 Giác Quan Thứ 6 (Ánh sáng & Nhiệt độ)", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                         Text(
-                            "Tự nhắc bật đèn pin khi trời quá tối và cảnh báo khi điện thoại quá nóng (>42°C).",
+                            "Tự nhắc bật đèn pin khi trời tối & cảnh báo máy quá nóng (>42°C).",
                             fontSize = 12.sp,
                             color = Color(0xFF475569)
                         )
@@ -1082,9 +1356,9 @@ private fun FamilyAndAiSettingsTab(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Tự động đọc to thông báo đến", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text("📩 Tự động đọc to thông báo đến", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                         Text(
-                            "Đọc tên ứng dụng & nội dung tin nhắn khi đang lái xe hoặc bận tay.",
+                            "Đọc tin nhắn Zalo/SMS đến khi đang lái xe hoặc bận tay.",
                             fontSize = 12.sp,
                             color = Color(0xFF475569)
                         )
@@ -1099,45 +1373,40 @@ private fun FamilyAndAiSettingsTab(
                     onClick = onOpenNotificationAccess,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Cấp quyền Đọc Thông Báo & Chống Lừa Đảo cho Lumi")
+                    Text("Cấp quyền Đọc Thông Báo & Chống Lừa Đảo")
                 }
             }
         }
 
-        Text("🧠 Trí tuệ Gemini AI (Mắt Thần & Hội đồng)", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        // === 3. HỒ SƠ TRÍ NHỚ TỰ HỌC VỀ SẾP & GIA ĐÌNH ===
+        Text("🧬 Hồ sơ Trí nhớ Tự học (${personalMemories.size})", fontWeight = FontWeight.Bold, fontSize = 18.sp)
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.padding(14.dp)
             ) {
-                Text(
-                    text = "Nhập Gemini API Key (miễn phí tại aistudio.google.com) để mở khóa Mắt Thần AI Camera, Hội đồng 3 Chuyên gia và trò chuyện siêu tự nhiên.",
-                    fontSize = 12.sp,
-                    color = Color(0xFF475569)
-                )
-                OutlinedTextField(
-                    value = apiKey,
-                    onValueChange = { apiKey = it },
-                    label = { Text("Gemini API Key") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Button(
-                    onClick = {
-                        prefs.geminiApiKey = apiKey
-                        feedbackMsg = if (apiKey.isBlank()) "Đã xóa Gemini API Key." else "Đã lưu Gemini API Key! Mắt Thần AI & Hội đồng đã sẵn sàng!"
+                if (personalMemories.isEmpty()) {
+                    Text(
+                        text = "Lumi sẽ tự động học tên, gia đình, sở thích của sếp trong lúc trò chuyện (khi đã gắn Gemini API Key) để phục vụ ngày càng thấu hiểu hơn.",
+                        fontSize = 12.sp,
+                        color = Color(0xFF475569)
+                    )
+                } else {
+                    personalMemories.forEach { fact ->
+                        Text(text = "• $fact", fontSize = 13.sp, color = Color(0xFF0F172A))
                     }
-                ) {
-                    Text("Lưu API Key")
+                    TextButton(onClick = onClearMemories) {
+                        Text("Xóa hồ sơ trí nhớ")
+                    }
                 }
             }
         }
 
+        // === 4. MẠNG LƯỚI LINH VẬT GIA ĐÌNH (BỐ/MẸ ↔ CON) ===
         Text("👨‍👧 Mạng lưới Linh vật Gia đình (Bố/Mẹ ↔ Con)", fontWeight = FontWeight.Bold, fontSize = 18.sp)
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -1198,7 +1467,7 @@ private fun FamilyAndAiSettingsTab(
                         onClick = {
                             prefs.backendUrl = serverUrl
                             scope.launch {
-                                feedbackMsg = "Đang tạo nhóm gia đình..."
+                                familyFeedback = "Đang tạo nhóm gia đình..."
                                 val created = relayClient.createFamily(serverUrl, familyName)
                                 created.onSuccess { info ->
                                     familyId = info.familyId
@@ -1213,13 +1482,13 @@ private fun FamilyAndAiSettingsTab(
                                         "Máy Phụ huynh"
                                     )
                                     joined.onSuccess {
-                                        feedbackMsg = "Tạo thành công! Mã mời cho máy Con: ${info.inviteCode}"
+                                        familyFeedback = "Tạo thành công! Mã mời cho máy Con: ${info.inviteCode}"
                                         onConnectRelay()
                                     }.onFailure { e ->
-                                        feedbackMsg = "Đã tạo mã ${info.inviteCode} nhưng lỗi join: ${e.message}"
+                                        familyFeedback = "Đã tạo mã ${info.inviteCode} nhưng lỗi join: ${e.message}"
                                     }
                                 }.onFailure { e ->
-                                    feedbackMsg = "Không kết nối được Server: ${e.message}"
+                                    familyFeedback = "Không kết nối được Server: ${e.message}"
                                 }
                             }
                         },
@@ -1264,7 +1533,7 @@ private fun FamilyAndAiSettingsTab(
                             prefs.targetChildDeviceId = childDeviceId
                             scope.launch {
                                 if (inviteCode.isNotBlank()) {
-                                    feedbackMsg = "Đang ghép đôi với mã $inviteCode..."
+                                    familyFeedback = "Đang ghép đôi với mã $inviteCode..."
                                     val res = relayClient.joinFamily(
                                         serverUrl,
                                         inviteCode,
@@ -1275,16 +1544,16 @@ private fun FamilyAndAiSettingsTab(
                                     res.onSuccess { joined ->
                                         familyId = joined.familyId
                                         prefs.familyId = joined.familyId
-                                        feedbackMsg = "Ghép đôi thành công vào gia đình ${joined.familyId}!"
+                                        familyFeedback = "Ghép đôi thành công vào gia đình ${joined.familyId}!"
                                         onConnectRelay()
                                     }.onFailure { e ->
-                                        feedbackMsg = "Lỗi ghép đôi: ${e.message}"
+                                        familyFeedback = "Lỗi ghép đôi: ${e.message}"
                                     }
                                 } else if (familyId.isNotBlank()) {
                                     prefs.familyId = familyId
                                     onConnectRelay()
                                 } else {
-                                    feedbackMsg = "Vui lòng bấm Tạo gia đình hoặc nhập Mã mời 6 ký tự."
+                                    familyFeedback = "Vui lòng bấm Tạo gia đình hoặc nhập Mã mời 6 ký tự."
                                 }
                             }
                         },
@@ -1301,7 +1570,7 @@ private fun FamilyAndAiSettingsTab(
                 }
 
                 if (role == FamilyRole.PARENT) {
-                    Text("Lệnh siêu tốc tới Linh vật Máy Con:", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text("Điều khiển từ xa sang Linh vật Máy Con:", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     Button(
                         onClick = {
                             onRemoteFamilySkill(
@@ -1318,31 +1587,19 @@ private fun FamilyAndAiSettingsTab(
                         onClick = {
                             onRemoteFamilySkill(
                                 "device.find.ring",
-                                "Bố/Mẹ đang tìm điện thoại của con nè!"
+                                "Bố/Mẹ đang gọi chuông tìm điện thoại của con nè!"
                             )
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("🔔 Đổ chuông lớn tìm máy con")
-                    }
-                    Button(
-                        onClick = {
-                            onRemoteFamilySkill(
-                                "automation.routine",
-                                "Chế độ đi ngủ — Bố/Mẹ nhắc con nghỉ ngơi đi ngủ sớm nhé!"
-                            )
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6366F1)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("🌙 Nhắc máy con vào Chế độ đi ngủ")
+                        Text("🔔 Đổ chuông lớn tìm máy con từ xa")
                     }
                 }
 
-                if (feedbackMsg.isNotBlank()) {
+                if (familyFeedback.isNotBlank()) {
                     Text(
-                        text = feedbackMsg,
+                        text = familyFeedback,
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Medium
@@ -1351,4 +1608,10 @@ private fun FamilyAndAiSettingsTab(
             }
         }
     }
+}
+
+private fun maskApiKey(key: String): String {
+    val clean = key.trim()
+    if (clean.isEmpty()) return ""
+    return if (clean.length <= 10) "****${clean.takeLast(3)}" else "${clean.take(6)}••••${clean.takeLast(4)}"
 }

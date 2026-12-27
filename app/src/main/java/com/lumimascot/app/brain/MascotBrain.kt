@@ -10,14 +10,20 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Bộ não trung tâm của linh vật Lumi:
- * - Hỗ trợ Gemini Function Calling kèm trí nhớ hội thoại + ghi chú cá nhân
- * - Có bộ xử lý giao tiếp & câu lệnh tiếng Việt thông minh chạy ngay cả khi offline
+ * Bộ Não Tự Chủ Đa Bước (Autonomous Multi-Step AI Agent Brain — v0.5):
+ * 1. Khi đã kết nối Gemini API Key:
+ *    - Tự động lập kế hoạch nhiều bước (tối đa 4 hành động liên hoàn trong 1 câu lệnh duy nhất!)
+ *    - Tự trích xuất & lưu ký ức cá nhân dài hạn về sếp & gia đình (Auto-Memory Learning)
+ *    - Thực thi lần lượt các kỹ năng và tổng hợp kết quả thông minh
+ * 2. Khi ngoại tuyến / chưa nhập Key:
+ *    - Chạy bộ định tuyến kỹ năng cục bộ siêu nhanh.
  */
 class MascotBrain(
     val registry: SkillRegistry,
     private val geminiClient: GeminiClient? = null,
-    private val notesProvider: () -> List<String> = { emptyList() }
+    private val notesProvider: () -> List<String> = { emptyList() },
+    private val personalMemoriesProvider: () -> List<String> = { emptyList() },
+    private val onLearnedPersonalMemory: (String) -> Unit = {}
 ) {
     private val recentHistory = mutableListOf<MemoryTurn>()
 
@@ -26,51 +32,101 @@ class MascotBrain(
         if (trimmed.isEmpty()) {
             return SkillResult(
                 success = true,
-                replyText = "Chào bạn! Mình là Lumi. Bạn thử bấm micro nói \"Bật đèn pin\", \"Tập trung 25 phút\" hoặc \"Mở YouTube\" xem nhé!",
+                replyText = "Dạ sếp! Em đang ngồi tại bàn làm việc chờ lệnh. Sếp có thể giao cả chuỗi nhiệm vụ phức tạp trong 1 câu nói nhé!",
                 mood = MascotMood.HAPPY
             )
         }
 
-        // 1. Ưu tiên gọi Gemini Function Calling nếu có GeminiClient
+        // 1. Bộ Não Tự Chủ Đa Bước qua Gemini AI (khi có API Key)
         if (geminiClient != null) {
-            when (
-                val decision = geminiClient.decide(
-                    userText = trimmed,
-                    skills = registry.listAll(),
-                    recentHistory = recentHistory,
-                    savedNotes = notesProvider()
-                )
-            ) {
-                is GeminiDecision.CallSkill -> {
-                    val skill = registry.getById(decision.skillId)
-                    if (skill != null) {
-                        val result = skill.execute(context, trimmed, decision.args)
-                        recordTurn(trimmed, result.replyText)
-                        return result
-                    }
+            val planResult = geminiClient.planAutonomousGoal(
+                userText = trimmed,
+                skills = registry.listAll(),
+                personalMemories = personalMemoriesProvider(),
+                savedNotes = notesProvider()
+            )
+
+            if (planResult.isSuccess) {
+                val planJson = planResult.getOrThrow()
+                val newMem = planJson.optString("newMemory", "").trim()
+                val memoryNotice = if (newMem.isNotBlank()) {
+                    onLearnedPersonalMemory(newMem)
+                    "\n🧠 Đã tự học vào hồ sơ ký ức: \"$newMem\""
+                } else {
+                    ""
                 }
-                is GeminiDecision.DirectReply -> {
-                    recordTurn(trimmed, decision.text)
-                    return SkillResult(
-                        success = true,
-                        replyText = decision.text,
-                        mood = MascotMood.HAPPY,
-                        metadata = mapOf("source" to "gemini")
-                    )
-                }
-                is GeminiDecision.Error -> {
-                    if (decision.message != "NO_API_KEY") {
-                        val fallback = executeOffline(context, trimmed)
-                        if (fallback != null) {
-                            recordTurn(trimmed, fallback.replyText)
-                            return fallback
+
+                val stepsArray = planJson.optJSONArray("steps")
+                val finalSummary = planJson.optString("finalSummary", "").trim()
+
+                if (stepsArray != null && stepsArray.length() > 0) {
+                    val stepReports = mutableListOf<String>()
+                    var lastMood = MascotMood.HAPPY
+                    var spokenExternally = false
+                    val count = stepsArray.length().coerceAtMost(4)
+
+                    for (i in 0 until count) {
+                        val stepObj = stepsArray.getJSONObject(i)
+                        val skillId = stepObj.optString("skillId")
+                        val paramsObj = stepObj.optJSONObject("params")
+                        val paramsMap = mutableMapOf<String, String>()
+                        if (paramsObj != null) {
+                            val keys = paramsObj.keys()
+                            while (keys.hasNext()) {
+                                val k = keys.next()
+                                paramsMap[k] = paramsObj.opt(k)?.toString().orEmpty()
+                            }
                         }
+                        val skill = registry.getById(skillId)
+                        if (skill != null) {
+                            val res = skill.execute(context, trimmed, paramsMap)
+                            lastMood = res.mood
+                            if (res.metadata["spokenExternally"] == "true") spokenExternally = true
+                            val prefix = if (count > 1) "✅ Bước ${i + 1} (${skill.displayName}): " else ""
+                            stepReports.add("$prefix${res.replyText}")
+                        }
+                    }
+
+                    if (stepReports.isNotEmpty()) {
+                        val combined = if (count > 1) {
+                            buildString {
+                                append("⚡ Kế hoạch tự chủ ($count bước):\n")
+                                append(stepReports.joinToString("\n"))
+                                if (finalSummary.isNotBlank()) append("\n\n🎩 $finalSummary")
+                                append(memoryNotice)
+                            }
+                        } else {
+                            "${stepReports.first()}$memoryNotice"
+                        }
+                        recordTurn(trimmed, combined)
                         return SkillResult(
-                            success = false,
-                            replyText = "Tạm thời mình chưa gọi được Gemini (${decision.message}). Bạn vẫn dùng được toàn bộ kỹ năng ngoại tuyến như đèn pin, mở ứng dụng, hẹn giờ, ghi chú nhé!",
-                            mood = MascotMood.ALERT
+                            success = true,
+                            replyText = combined,
+                            mood = lastMood,
+                            metadata = if (spokenExternally) mapOf("spokenExternally" to "true") else emptyMap()
                         )
                     }
+                }
+
+                if (finalSummary.isNotBlank()) {
+                    val reply = "$finalSummary$memoryNotice"
+                    recordTurn(trimmed, reply)
+                    return SkillResult(true, reply, MascotMood.HAPPY)
+                }
+            } else {
+                // Nếu lỗi không phải do thiếu key thì thử Fallback sang Function Calling chuẩn hoặc offline
+                val errMsg = planResult.exceptionOrNull()?.message.orEmpty()
+                if (errMsg != "NO_API_KEY") {
+                    val fallback = executeOffline(context, trimmed)
+                    if (fallback != null) {
+                        recordTurn(trimmed, fallback.replyText)
+                        return fallback
+                    }
+                    return SkillResult(
+                        success = false,
+                        replyText = "Tạm thời chưa kết nối được Gemini ($errMsg). Sếp kiểm tra lại API Key trong tab 'Gia đình & AI' hoặc dùng các lệnh cục bộ nhé!",
+                        mood = MascotMood.ALERT
+                    )
                 }
             }
         }
@@ -82,53 +138,33 @@ class MascotBrain(
             return offlineResult
         }
 
-        val reply = "Mình nghe bạn nói: \"$trimmed\". Bạn có thể nhờ mình bật đèn pin, mở YouTube, chỉnh âm lượng, đặt lịch nhắc, tập trung 25 phút, ghi chú, hoặc nhập Gemini API Key để trò chuyện sâu về mọi chủ đề nhé!"
+        val reply = "Em nghe sếp nói: \"$trimmed\". Sếp nhập & kiểm tra Gemini API Key ở tab 'Gia đình & AI' để mở khóa Bộ Não Tự Chủ đa bước, Phiên dịch Cabin 2 chiều, Thư ký Họp AI và Soạn thảo tự động nhé!"
         recordTurn(trimmed, reply)
-        return SkillResult(
-            success = true,
-            replyText = reply,
-            mood = MascotMood.IDLE
-        )
+        return SkillResult(true, reply, MascotMood.IDLE)
     }
 
     private suspend fun executeOffline(context: Context, input: String): SkillResult? {
-        // Ưu tiên khớp kỹ năng hành động thực tế
         val matchedSkill = registry.matchByText(input)
         if (matchedSkill != null) {
             return matchedSkill.execute(context, input)
         }
 
-        // Giao tiếp thân thiện cơ bản không cần API Key
         val lower = input.lowercase()
         val viLocale = Locale("vi", "VN")
         return when {
             lower.contains("mấy giờ") || lower.contains("giờ rồi") -> {
                 val timeStr = SimpleDateFormat("HH:mm", viLocale).format(Date())
-                SkillResult(true, "Bây giờ là $timeStr rồi nhé!", MascotMood.HAPPY)
+                SkillResult(true, "Bây giờ là $timeStr thưa sếp!", MascotMood.HAPPY)
             }
             lower.contains("hôm nay") && (lower.contains("ngày") || lower.contains("thứ")) -> {
                 val dateStr = SimpleDateFormat("EEEE, 'ngày' dd/MM/yyyy", viLocale).format(Date())
                 SkillResult(true, "Hôm nay là $dateStr.", MascotMood.HAPPY)
             }
             lower.contains("xin chào") || lower == "chào" || lower.contains("hello") || lower.contains("chào lumi") -> {
-                SkillResult(true, "Chào bạn! Mình là Lumi, trợ lý linh vật của bạn. Hôm nay mình giúp gì được cho bạn nào?", MascotMood.HAPPY)
-            }
-            lower.contains("bạn là ai") || lower.contains("tên gì") || lower.contains("làm được gì") -> {
-                SkillResult(
-                    true,
-                    "Mình là Lumi! Mình có thể nói chuyện bằng giọng nói, bật đèn pin, mở ứng dụng, chỉnh âm lượng, đếm ngược tập trung Pomodoro, ghi chú, nhắc việc, tìm đường và kết nối với linh vật trên máy con của bạn!",
-                    MascotMood.HAPPY
-                )
+                SkillResult(true, "Chào sếp! Em đang ngồi tại bàn làm việc sẵn sàng nhận nhiệm vụ đa bước, phiên dịch cabin, tóm tắt họp và bảo vệ gia đình!", MascotMood.HAPPY)
             }
             lower.contains("cảm ơn") || lower.contains("tuyệt quá") || lower.contains("giỏi quá") -> {
-                SkillResult(true, "Hehe, không có gì đâu! Được giúp bạn là niềm vui của Lumi mà 💙", MascotMood.HAPPY)
-            }
-            lower.contains("kể chuyện") || lower.contains("buồn quá") || lower.contains("chán quá") -> {
-                SkillResult(
-                    true,
-                    "Để mình kể một câu chuyện ngắn nhé: Có một chú robot nhỏ suốt ngày canh điện thoại cho chủ nhân, chỉ mong chủ nhân nhớ uống nước và mỉm cười mỗi ngày — đó chính là Lumi đây! Cố lên nhé!",
-                    MascotMood.HAPPY
-                )
+                SkillResult(true, "Cảm ơn sếp! Phục vụ sếp chu đáo là nhiệm vụ số 1 của Lumi 🎩💙", MascotMood.HAPPY)
             }
             else -> null
         }
@@ -142,9 +178,6 @@ class MascotBrain(
         }
     }
 
-    /**
-     * Xử lý lệnh từ xa gửi từ một linh vật khác trong gia đình.
-     */
     suspend fun handleRemoteCommand(
         context: Context,
         command: MascotCommand,
