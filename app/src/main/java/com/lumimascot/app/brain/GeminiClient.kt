@@ -27,8 +27,22 @@ data class MemoryTurn(val isUser: Boolean, val text: String)
  */
 class GeminiClient(
     private val apiKeyProvider: () -> String,
-    private val model: String = "gemini-2.5-flash"
+    initialModel: String = "gemini-3.5-flash-lite"
 ) {
+    private val fallbackModels = listOf(
+        initialModel,
+        "gemini-3.5-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-flash-latest",
+        "gemini-3-flash-preview",
+        "gemini-3.1-flash-lite-preview",
+        "gemini-2.5-flash-lite"
+    ).distinct()
+
+    @Volatile
+    var activeModel: String = initialModel
+        private set
+
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
