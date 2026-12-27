@@ -14,9 +14,10 @@ import java.util.Locale
 import java.util.UUID
 
 /**
- * Quản lý giao tiếp giọng nói 2 chiều tiếng Việt cho linh vật Lumi:
- * - TTS (Text-to-Speech): Đọc phản hồi với ngữ điệu (cao độ & tốc độ) biến đổi theo [MascotMood]
- * - STT (Speech-to-Text): Nghe giọng nói tiếng Việt qua Android SpeechRecognizer
+ * Quản lý giao tiếp giọng nói 2 chiều đa ngôn ngữ cho linh vật Lumi:
+ * - TTS tiếng Việt biến đổi ngữ điệu theo [MascotMood]
+ * - TTS đa ngôn ngữ [speakInLocale] cho Phiên dịch Cabin 2 chiều (Anh / Nhật / Hàn / Trung / Việt)
+ * - STT qua Android SpeechRecognizer
  */
 class VoiceManager(private val context: Context) {
 
@@ -51,19 +52,16 @@ class VoiceManager(private val context: Context) {
         }
     }
 
-    /**
-     * Cho Lumi nói câu trả lời với sắc thái giọng nói phù hợp tâm trạng.
-     */
     fun speak(text: String, mood: MascotMood = MascotMood.HAPPY, enabled: Boolean = true) {
         if (!enabled || !isTtsReady || text.isBlank()) return
 
-        // Lọc bớt ký tự markdown / emoji để giọng đọc mượt và tự nhiên hơn
         val cleanText = text
             .replace(Regex("""[*_`#\[\]]"""), " ")
             .replace(Regex("""\s+"""), " ")
             .trim()
         if (cleanText.isEmpty()) return
 
+        tts?.setLanguage(Locale("vi", "VN"))
         when (mood) {
             MascotMood.HAPPY -> {
                 tts?.setPitch(1.12f)
@@ -87,15 +85,34 @@ class VoiceManager(private val context: Context) {
         tts?.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
     }
 
+    /**
+     * Đọc giọng nói theo ngôn ngữ bất kỳ (Phiên dịch Cabin 2 chiều: Anh / Nhật / Hàn / Trung / Việt).
+     */
+    fun speakInLocale(text: String, locale: Locale, enabled: Boolean = true) {
+        if (!enabled || !isTtsReady || text.isBlank()) return
+        val cleanText = text
+            .replace(Regex("""[*_`#\[\]]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        if (cleanText.isEmpty()) return
+
+        val langRes = tts?.setLanguage(locale)
+        if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+            tts?.setLanguage(Locale.US)
+        }
+        tts?.setPitch(1.04f)
+        tts?.setSpeechRate(0.98f)
+        val utteranceId = "lumi_interp_${UUID.randomUUID()}"
+        tts?.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+    }
+
     fun stopSpeaking() {
         tts?.stop()
         MascotStateBus.setSpeaking(false)
     }
 
-    /**
-     * Bắt đầu nghe giọng nói tiếng Việt từ micro.
-     */
     fun startListening(
+        languageTag: String = "vi-VN",
         onPartialResult: (String) -> Unit,
         onFinalResult: (String) -> Unit,
         onError: (String) -> Unit
@@ -130,8 +147,8 @@ class VoiceManager(private val context: Context) {
                     SpeechRecognizer.ERROR_AUDIO -> "Lỗi ghi âm micro."
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Bạn chưa cấp quyền Micro cho Lumi."
                     SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Cần kết nối mạng để nhận diện giọng nói."
-                    SpeechRecognizer.ERROR_NO_MATCH -> "Mình chưa nghe rõ bạn nói gì, thử lại nhé!"
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Mình chưa nghe thấy giọng nói nào."
+                    SpeechRecognizer.ERROR_NO_MATCH -> "Em chưa nghe rõ sếp nói gì, thử lại nhé!"
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Em chưa nghe thấy giọng nói nào."
                     else -> "Chưa nhận diện được giọng nói (mã $error)."
                 }
                 onError(friendly)
@@ -144,7 +161,7 @@ class VoiceManager(private val context: Context) {
                 if (spoken.isNotEmpty()) {
                     onFinalResult(spoken)
                 } else {
-                    onError("Mình chưa nghe rõ câu lệnh, bạn nói lại nhé!")
+                    onError("Em chưa nghe rõ câu lệnh, sếp nói lại nhé!")
                 }
             }
 
