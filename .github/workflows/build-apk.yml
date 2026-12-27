@@ -43,13 +43,13 @@ jobs:
           LUMI_KEY_PASS: lumimascot2026
         run: |
           gradle assembleRelease --no-daemon --stacktrace
-          cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/LumiMascot-Safe-v0.6.1.apk
+          cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/LumiMascot-Safe-v0.6.2.apk
 
       - name: Upload LumiMascot Safe Release APK
         uses: actions/upload-artifact@v4
         with:
           name: LumiMascot-Safe-APK
-          path: app/build/outputs/apk/release/LumiMascot-Safe-v0.6.1.apk
+          path: app/build/outputs/apk/release/LumiMascot-Safe-v0.6.2.apk
           retention-days: 30
 
   test-family-backend:

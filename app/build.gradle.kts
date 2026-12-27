@@ -12,8 +12,8 @@ android {
         applicationId = "com.lumimascot.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.6.1-safe"
+        versionCode = 8
+        versionName = "0.6.2-safe"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -48,24 +48,11 @@ class GeminiClient(
         }
 
         val payload = buildRequestBody(userText, skills, recentHistory, savedNotes)
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
-
-        val request = Request.Builder()
-            .url(url)
-            .post(payload.toString().toRequestBody(jsonMediaType))
-            .build()
-
-        try {
-            httpClient.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    return@withContext GeminiDecision.Error("Gemini HTTP ${response.code}: ${body.take(180)}")
-                }
-                parseGeminiResponse(body, skills)
-            }
-        } catch (e: Exception) {
-            GeminiDecision.Error("Không kết nối được Gemini: ${e.message}")
-        }
+        val rawResult = executeRawWithFallback(apiKey, payload)
+        rawResult.fold(
+            onSuccess = { body -> parseGeminiResponse(body, skills) },
+            onFailure = { err -> GeminiDecision.Error(err.message ?: "Không kết nối được Gemini") }
+        )
     }
 
     private fun buildRequestBody(
@@ -392,31 +379,105 @@ class GeminiClient(
     }
 
     private fun callSimpleGenerate(apiKey: String, payload: JSONObject): Result<String> {
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
-        val request = Request.Builder()
-            .url(url)
-            .post(payload.toString().toRequestBody(jsonMediaType))
-            .build()
+        return executeRawWithFallback(apiKey, payload).mapCatching { body ->
+            val root = JSONObject(body)
+            val parts = root.optJSONArray("candidates")
+                ?.optJSONObject(0)
+                ?.optJSONObject("content")
+                ?.optJSONArray("parts")
+                ?: error("Không có phản hồi từ Gemini")
 
-        return runCatching {
-            httpClient.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (!response.isSuccessful) error("Gemini HTTP ${response.code}: ${body.take(160)}")
-                val root = JSONObject(body)
-                val parts = root.optJSONArray("candidates")
-                    ?.optJSONObject(0)
-                    ?.optJSONObject("content")
-                    ?.optJSONArray("parts")
-                    ?: error("Không có phản hồi từ Gemini")
+            val sb = StringBuilder()
+            for (i in 0 until parts.length()) {
+                val t = parts.getJSONObject(i).optString("text")
+                if (t.isNotBlank()) sb.append(t)
+            }
+            sb.toString().trim().ifEmpty { error("Phản hồi rỗng") }
+        }
+    }
 
-                val sb = StringBuilder()
-                for (i in 0 until parts.length()) {
-                    val t = parts.getJSONObject(i).optString("text")
-                    if (t.isNotBlank()) sb.append(t)
+    /**
+     * Gọi Gemini API kèm tự động chuyển sang model mới khả dụng (Gemini 3.5 / 3.8 / Flash Latest)
+     * và tự quét danh sách model từ Google (/v1beta/models) nếu gặp lỗi 404.
+     */
+    private fun executeRawWithFallback(apiKey: String, payload: JSONObject): Result<String> {
+        val tried = linkedSetOf<String>()
+        val queue = ArrayDeque<String>()
+        queue.add(activeModel)
+        fallbackModels.forEach { if (it != activeModel) queue.add(it) }
+
+        var discovered = false
+        var lastError = "Không kết nối được Gemini"
+
+        while (queue.isNotEmpty()) {
+            val candidate = queue.removeFirst()
+            if (!tried.add(candidate)) continue
+
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$candidate:generateContent?key=$apiKey"
+            val request = Request.Builder()
+                .url(url)
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+
+            try {
+                httpClient.newCall(request).execute().use { response ->
+                    val body = response.body?.string().orEmpty()
+                    if (response.isSuccessful) {
+                        activeModel = candidate
+                        return Result.success(body)
+                    }
+                    lastError = "Gemini HTTP ${response.code} ($candidate): ${body.take(180)}"
+                    if (response.code == 404) {
+                        // Nếu gặp 404, thử tự quét danh sách model thực tế tài khoản này được cấp quyền
+                        if (!discovered) {
+                            discovered = true
+                            discoverAvailableFlashModels(apiKey).forEach { m ->
+                                if (m !in tried) queue.addLast(m)
+                            }
+                        }
+                    } else {
+                        // Lỗi không phải 404 (ví dụ 401/403/429) -> dừng luôn để báo chính xác
+                        return Result.failure(IllegalStateException(lastError))
+                    }
                 }
-                sb.toString().trim().ifEmpty { error("Phản hồi rỗng") }
+            } catch (e: Exception) {
+                return Result.failure(IllegalStateException("Không kết nối được Gemini: ${e.message}"))
             }
         }
+
+        return Result.failure(IllegalStateException(lastError))
+    }
+
+    private fun discoverAvailableFlashModels(apiKey: String): List<String> {
+        val url = "https://generativelanguage.googleapis.com/v1beta/models?key=$apiKey"
+        val req = Request.Builder().url(url).get().build()
+        return runCatching {
+            httpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return emptyList()
+                val raw = res.body?.string().orEmpty()
+                val arr = JSONObject(raw).optJSONArray("models") ?: return emptyList()
+                val found = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val m = arr.getJSONObject(i)
+                    val methods = m.optJSONArray("supportedGenerationMethods")
+                    var supportsGen = false
+                    if (methods != null) {
+                        for (j in 0 until methods.length()) {
+                            if (methods.optString(j) == "generateContent") {
+                                supportsGen = true
+                                break
+                            }
+                        }
+                    }
+                    val id = m.optString("name").removePrefix("models/")
+                    if (supportsGen && id.contains("gemini") && id.contains("flash") && !id.contains("image") && !id.contains("tts") && !id.contains("audio")) {
+                        found.add(id)
+                    }
+                }
+                // Ưu tiên bản mới nhất (số phiên bản lớn nhất) lên đầu
+                found.sortedDescending()
+            }
+        }.getOrDefault(emptyList())
     }
 
     companion object {
