@@ -58,15 +58,16 @@ import com.lumimascot.app.MainActivity
 import com.lumimascot.app.model.MascotMood
 import com.lumimascot.app.model.MascotStateBus
 import com.lumimascot.app.skills.FlashlightSkill
+import com.lumimascot.app.system.ShakeDetector
 import com.lumimascot.app.ui.components.MascotAvatar
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 /**
- * ForegroundService hiển thị linh vật Lumi "sinh hoạt" sống động trên mọi ứng dụng Android:
- * - Đồng bộ trạng thái cảm xúc, lời nói và đồng hồ Pomodoro trực tiếp qua [MascotStateBus]
- * - Vòng đời tự sinh hoạt (tự buồn ngủ nếu lâu không chạm, tự nhún nhẹ vui vẻ, nhắc uống nước)
- * - Thanh công cụ mini nổi khi chạm: 🎙️ Nói chuyện, 🔦 Bật/tắt đèn pin ngay, 💙 Vuốt ve, 🏠 Mở App
+ * ForegroundService hiển thị linh vật Lumi mặc vest 3D "sinh hoạt" sống động trên mọi ứng dụng Android:
+ * - Đồng bộ cảm xúc, trang phục Vest 3D, lời nói, thông báo mới và đồng hồ Pomodoro qua [MascotStateBus]
+ * - Cảm biến lắc điện thoại gọi Lumi ([ShakeDetector])
+ * - Thanh công cụ mini nổi khi chạm: 🎙️ Nói chuyện, 🔦 Đèn pin, 💙 Vuốt ve, 🏠 Mở App
  */
 class MascotOverlayService : Service() {
 
@@ -74,6 +75,7 @@ class MascotOverlayService : Service() {
     private var overlayView: ComposeView? = null
     private var lifecycleOwner: OverlayLifecycleOwner? = null
     private lateinit var windowParams: WindowManager.LayoutParams
+    private var shakeDetector: ShakeDetector? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -83,6 +85,13 @@ class MascotOverlayService : Service() {
         startForeground(NOTIFICATION_ID, createForegroundNotification())
         MascotStateBus.setOverlayActive(true)
         attachMascotOverlay()
+
+        shakeDetector = ShakeDetector(this) {
+            MascotStateBus.updateMood(
+                MascotMood.HAPPY,
+                "Ối! Chóng mặt quá sếp ơi 😆 Sếp lắc gọi em có việc gì ạ?"
+            )
+        }.also { it.start() }
     }
 
     private fun attachMascotOverlay() {
@@ -160,6 +169,8 @@ class MascotOverlayService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        shakeDetector?.stop()
+        shakeDetector = null
         MascotStateBus.setOverlayActive(false)
         overlayView?.let {
             windowManager.removeView(it)
@@ -192,8 +203,8 @@ class MascotOverlayService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Lumi đang sinh hoạt trên màn hình")
-            .setContentText("Chạm vào Lumi để nói chuyện, bật đèn pin hoặc mở trợ lý")
+            .setContentTitle("Trợ lý Lumi đang trực trên màn hình")
+            .setContentText("Chạm hoặc lắc nhẹ điện thoại để tương tác với Lumi")
             .setContentIntent(openAppIntent)
             .setOngoing(true)
             .build()
@@ -217,7 +228,6 @@ private fun FloatingMascotStage(
     var showBubble by remember { mutableStateOf(true) }
     var lastTouchedAt by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    // Vòng đời tự "sinh hoạt": lâu không chạm thì ngáp ngủ, thỉnh thoảng nhắc nhẹ
     LaunchedEffect(Unit) {
         while (true) {
             delay(15_000L)
@@ -225,7 +235,7 @@ private fun FloatingMascotStage(
             val current = MascotStateBus.state.value
             if (!current.isListening && !current.isSpeaking && current.focusRemainingSeconds == 0) {
                 if (idleMs > 45_000L && current.mood != MascotMood.SLEEPY) {
-                    MascotStateBus.updateMood(MascotMood.SLEEPY, "Ngáp... chạm vào mình chơi đi 😴")
+                    MascotStateBus.updateMood(MascotMood.SLEEPY, "Ngáp... sếp quên em rồi sao 😴")
                     showBubble = true
                 } else if (idleMs in 15_000L..44_999L) {
                     showBubble = false
@@ -234,7 +244,6 @@ private fun FloatingMascotStage(
         }
     }
 
-    // Tự hiện bong bóng khi Lumi đang nói, đang nghe hoặc vừa cập nhật lời thoại
     LaunchedEffect(liveState.bubbleText, liveState.isListening, liveState.isSpeaking) {
         showBubble = true
     }
@@ -250,7 +259,6 @@ private fun FloatingMascotStage(
                 }
             }
     ) {
-        // Đồng hồ đếm ngược Pomodoro nổi ngay trên đầu Lumi
         if (liveState.focusRemainingSeconds > 0) {
             val mins = liveState.focusRemainingSeconds / 60
             val secs = liveState.focusRemainingSeconds % 60
@@ -268,7 +276,6 @@ private fun FloatingMascotStage(
             Spacer(modifier = Modifier.height(4.dp))
         }
 
-        // Bong bóng lời thoại của Lumi
         if (showBubble && liveState.bubbleText.isNotBlank()) {
             Text(
                 text = liveState.bubbleText,
@@ -278,7 +285,7 @@ private fun FloatingMascotStage(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .widthIn(max = 190.dp)
+                    .widthIn(max = 195.dp)
                     .shadow(4.dp, RoundedCornerShape(14.dp))
                     .background(Color.White.copy(alpha = 0.96f), RoundedCornerShape(14.dp))
                     .clickable { showBubble = false }
@@ -287,17 +294,18 @@ private fun FloatingMascotStage(
             Spacer(modifier = Modifier.height(4.dp))
         }
 
-        // Linh vật Lumi
+        // Linh vật Lumi 3D mặc vest
         MascotAvatar(
             mood = liveState.mood,
-            size = 80.dp,
+            size = 96.dp,
             isListening = liveState.isListening,
             isSpeaking = liveState.isSpeaking,
+            suitStyle = liveState.suitStyle,
             modifier = Modifier.clickable {
                 lastTouchedAt = System.currentTimeMillis()
                 showQuickDock = !showQuickDock
                 if (liveState.mood == MascotMood.SLEEPY) {
-                    MascotStateBus.updateMood(MascotMood.HAPPY, "Dậy rồi đây! Bạn cần mình giúp gì nào? ✨")
+                    MascotStateBus.updateMood(MascotMood.HAPPY, "Dạ có mặt ngay thưa sếp! 🎩✨")
                 }
             }
         )

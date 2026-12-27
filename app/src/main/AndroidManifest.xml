@@ -62,6 +62,17 @@
                 android:value="Interactive AI mascot floating companion overlay" />
         </service>
 
+        <!-- Dịch vụ nghe & đọc thông báo thông minh (Zalo, Tin nhắn, Email...) -->
+        <service
+            android:name=".system.LumiNotificationListenerService"
+            android:exported="true"
+            android:label="LumiMascot Đọc Thông Báo"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
         <!-- Bộ nhận báo thức nhắc việc -->
         <receiver
             android:name=".system.ReminderReceiver"

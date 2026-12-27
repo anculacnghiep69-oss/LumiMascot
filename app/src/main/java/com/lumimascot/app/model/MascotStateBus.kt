@@ -6,20 +6,39 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 /**
- * Trạng thái sống đồng bộ theo thời gian thực giữa màn hình chính (MainActivity),
- * Linh vật nổi trên màn hình (MascotOverlayService) và các Skill.
+ * 3 phong cách trang phục Vest trợ lý 3D cho linh vật Lumi.
+ */
+enum class MascotSuitStyle(val labelVi: String) {
+    NAVY_EXECUTIVE("Vest Xanh Giám đốc"),
+    BLACK_AGENT("Vest Đen Mật vụ AI"),
+    ROYAL_WHITE("Vest Trắng Quản gia")
+}
+
+data class CapturedNotification(
+    val appName: String,
+    val title: String,
+    val text: String,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Trạng thái sống đồng bộ theo thời gian thực giữa MainActivity,
+ * MascotOverlayService, NotificationListenerService và các Skill.
  */
 data class MascotLiveState(
     val mood: MascotMood = MascotMood.HAPPY,
-    val bubbleText: String = "Chào bạn! Chạm vào mình hoặc nhấn Micro để nói chuyện nhé ✨",
+    val suitStyle: MascotSuitStyle = MascotSuitStyle.NAVY_EXECUTIVE,
+    val bubbleText: String = "Xin chào sếp! Trợ lý Lumi đã mặc vest chỉnh tề, sẵn sàng phục vụ ✨",
     val isListening: Boolean = false,
     val isSpeaking: Boolean = false,
     val isFlashlightOn: Boolean = false,
+    val autoReadNotifications: Boolean = false,
     val focusRemainingSeconds: Int = 0,
     val focusTaskLabel: String = "",
     val affectionScore: Int = 10,
     val energyLevel: Int = 95,
-    val overlayActive: Boolean = false
+    val overlayActive: Boolean = false,
+    val recentNotifications: List<CapturedNotification> = emptyList()
 )
 
 object MascotStateBus {
@@ -35,6 +54,20 @@ object MascotStateBus {
         }
     }
 
+    fun setSuitStyle(style: MascotSuitStyle) {
+        _state.update {
+            it.copy(
+                suitStyle = style,
+                mood = MascotMood.HAPPY,
+                bubbleText = "Lumi đã đổi sang ${style.labelVi}! Nhìn bảnh bao chưa sếp 😎"
+            )
+        }
+    }
+
+    fun restoreSuitStyle(style: MascotSuitStyle) {
+        _state.update { it.copy(suitStyle = style) }
+    }
+
     fun setBubble(text: String) {
         _state.update { it.copy(bubbleText = text) }
     }
@@ -44,7 +77,7 @@ object MascotStateBus {
             it.copy(
                 isListening = listening,
                 mood = if (listening) MascotMood.LISTENING else it.mood,
-                bubbleText = if (listening) "Mình đang lắng nghe bạn nói nè... 🎙️" else it.bubbleText
+                bubbleText = if (listening) "Dạ, Lumi đang lắng nghe sếp nói nè... 🎙️" else it.bubbleText
             )
         }
     }
@@ -55,6 +88,25 @@ object MascotStateBus {
 
     fun setFlashlight(on: Boolean) {
         _state.update { it.copy(isFlashlightOn = on) }
+    }
+
+    fun setAutoReadNotifications(enabled: Boolean) {
+        _state.update { it.copy(autoReadNotifications = enabled) }
+    }
+
+    fun pushNotification(item: CapturedNotification) {
+        _state.update { current ->
+            val updated = (listOf(item) + current.recentNotifications).take(15)
+            current.copy(
+                recentNotifications = updated,
+                mood = MascotMood.ALERT,
+                bubbleText = "📩 ${item.appName}: ${item.title.ifBlank { item.text }}"
+            )
+        }
+    }
+
+    fun clearNotifications() {
+        _state.update { it.copy(recentNotifications = emptyList()) }
     }
 
     fun updateFocusTimer(remainingSeconds: Int, taskLabel: String = "") {
@@ -79,10 +131,10 @@ object MascotStateBus {
                 energyLevel = (it.energyLevel + 5).coerceAtMost(100),
                 mood = MascotMood.HAPPY,
                 bubbleText = listOf(
-                    "Hehe, thích quá! Cảm ơn bạn đã xoa đầu mình 💙",
-                    "Năng lượng đầy tràn rồi! Cần mình làm gì cứ nói nhé ✨",
-                    "Mình lúc nào cũng sẵn sàng giúp bạn nè!",
-                    "Thân thiết +1! Bạn là người bạn tuyệt nhất của Lumi 🌟"
+                    "Hehe, xoa nhẹ thôi kẻo rối tóc Lumi nha sếp! 💙",
+                    "Chỉnh lại cà vạt nào! Sếp cần em làm gì cứ ra lệnh ✨",
+                    "Báo cáo sếp: năng lượng đã đầy 100%, sẵn sàng nhận việc!",
+                    "Thân thiết +1! Sếp là ông chủ tuyệt vời nhất của Lumi 🎩"
                 ).random()
             )
         }

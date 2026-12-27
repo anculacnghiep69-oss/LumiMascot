@@ -47,6 +47,14 @@ class LumiPreferences(context: Context) {
         get() = prefs.getInt(KEY_AFFECTION, 10)
         set(value) = prefs.edit().putInt(KEY_AFFECTION, value).apply()
 
+    var suitStyleName: String
+        get() = prefs.getString(KEY_SUIT_STYLE, "NAVY_EXECUTIVE").orEmpty()
+        set(value) = prefs.edit().putString(KEY_SUIT_STYLE, value).apply()
+
+    var autoReadNotifications: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_READ_NOTIF, false)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_READ_NOTIF, value).apply()
+
     fun getNotes(): List<String> {
         val raw = prefs.getString(KEY_NOTES, "[]").orEmpty()
         return try {
@@ -83,6 +91,8 @@ class LumiPreferences(context: Context) {
         private const val KEY_CHILD_DEVICE_ID = "child_device_id"
         private const val KEY_ROLE = "family_role"
         private const val KEY_AFFECTION = "affection_score"
+        private const val KEY_SUIT_STYLE = "suit_style"
+        private const val KEY_AUTO_READ_NOTIF = "auto_read_notif"
         private const val KEY_NOTES = "saved_notes_json"
     }
 }
