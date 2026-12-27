@@ -12,15 +12,31 @@ android {
         applicationId = "com.lumimascot.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.6.0"
+        versionCode = 7
+        versionName = "0.6.1-safe"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        create("release") {
+            val keystorePath = System.getenv("LUMI_KEYSTORE_PATH")
+            if (!keystorePath.isNullOrBlank()) {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("LUMI_KEYSTORE_PASS") ?: "lumimascot2026"
+                keyAlias = System.getenv("LUMI_KEY_ALIAS") ?: "lumimascot"
+                keyPassword = System.getenv("LUMI_KEY_PASS") ?: "lumimascot2026"
+            }
+        }
+    }
+
     buildTypes {
         release {
+            isDebuggable = false
             isMinifyEnabled = false
+            if (!System.getenv("LUMI_KEYSTORE_PATH").isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

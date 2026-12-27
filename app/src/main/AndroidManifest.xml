@@ -1,23 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Quyền hiển thị linh vật nổi trên mọi màn hình -->
+    <!-- Chỉ giữ các quyền tối thiểu, an toàn chuẩn Play Protect -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-
-    <!-- Quyền chạy dịch vụ nền giữ linh vật hoạt động -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-
-    <!-- Quyền giao tiếp bằng giọng nói (Micro) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-
-    <!-- Quyền thông báo & nhắc lịch -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
-
-    <!-- Quyền định vị & mạng -->
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- Khai báo queries bắt buộc trên Android 11+ cho SpeechRecognizer, TTS và mở ứng dụng -->
@@ -62,35 +51,9 @@
                 android:value="Interactive AI mascot floating companion overlay" />
         </service>
 
-        <!-- Dịch vụ nghe & đọc thông báo thông minh (Zalo, Tin nhắn, Email...) -->
-        <service
-            android:name=".system.LumiNotificationListenerService"
-            android:exported="true"
-            android:label="LumiMascot Đọc Thông Báo"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
-        </service>
-
         <!-- Bộ nhận báo thức nhắc việc -->
         <receiver
             android:name=".system.ReminderReceiver"
             android:exported="false" />
-
-        <!-- Device Admin Receiver (tùy chọn cho chế độ quản lý máy con Parental Control) -->
-        <receiver
-            android:name=".system.LumiDeviceAdminReceiver"
-            android:description="@string/device_admin_description"
-            android:exported="true"
-            android:label="@string/device_admin_label"
-            android:permission="android.permission.BIND_DEVICE_ADMIN">
-            <meta-data
-                android:name="android.app.device_admin"
-                android:resource="@xml/device_admin_policies" />
-            <intent-filter>
-                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
-            </intent-filter>
-        </receiver>
     </application>
 </manifest>

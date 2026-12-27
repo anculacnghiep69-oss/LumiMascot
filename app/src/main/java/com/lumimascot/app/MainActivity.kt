@@ -110,7 +110,6 @@ import com.lumimascot.app.skills.FlashlightSkill
 import com.lumimascot.app.skills.FocusTimerSkill
 import com.lumimascot.app.skills.LiveInterpreterSkill
 import com.lumimascot.app.skills.MeetingSecretarySkill
-import com.lumimascot.app.skills.NotificationDigestSkill
 import com.lumimascot.app.skills.QuickNoteSkill
 import com.lumimascot.app.skills.ReminderSkill
 import com.lumimascot.app.skills.ScamShieldSkill
@@ -120,7 +119,6 @@ import com.lumimascot.app.skills.VisionEyeSkill
 import com.lumimascot.app.skills.VolumeControlSkill
 import com.lumimascot.app.skills.WebSearchSkill
 import com.lumimascot.app.system.ClapFinderEngine
-import com.lumimascot.app.system.LumiNotificationListenerService
 import com.lumimascot.app.system.ShakeDetector
 import com.lumimascot.app.system.SixthSenseMonitor
 import com.lumimascot.app.ui.components.LumiExecutiveDeskStage
@@ -209,18 +207,6 @@ class MainActivity : ComponentActivity() {
         voiceManager = VoiceManager(this)
         geminiClient = GeminiClient(apiKeyProvider = { prefs.geminiApiKey })
 
-        // Khiên chống lừa đảo 24/7 trên mọi thông báo Zalo/SMS đến
-        LumiNotificationListenerService.onLiveNotificationArrived = { notif ->
-            if (notif.scamScore >= 60 && prefs.scamShieldEnabled) {
-                val warn = "Cảnh báo lừa đảo từ ${notif.appName}! Phát hiện dấu hiệu: ${notif.scamReason}. Sếp tuyệt đối không bấm link và không đọc mã OTP!"
-                liveMessages.add(ChatBubble(isUser = false, text = "🚨 $warn"))
-                voiceManager.speak(warn, MascotMood.ALERT, voiceEnabledState.value)
-            } else if (prefs.autoReadNotifications && voiceEnabledState.value) {
-                val spoken = "Sếp ơi, có thông báo từ ${notif.appName}: ${notif.title} ${notif.text}".take(160)
-                voiceManager.speak(spoken, MascotMood.ALERT, enabled = true)
-            }
-        }
-
         // Lắc điện thoại đánh thức Lumi
         shakeDetector = ShakeDetector(this) {
             val greet = "Ối! Sếp lắc nhẹ thôi kẻo đổ cốc cà phê trên bàn em! Sếp cần gì ạ?"
@@ -261,7 +247,6 @@ class MainActivity : ComponentActivity() {
             register(ScamShieldSkill(geminiClient))
             register(TimeCapsuleSkill(prefs))
             register(FindDeviceRingSkill(lifecycleScope))
-            register(NotificationDigestSkill())
             register(CommunicationSkill())
             register(FlashlightSkill())
             register(AppLauncherSkill())
@@ -738,7 +723,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        LumiNotificationListenerService.onLiveNotificationArrived = null
         if (::proactiveEngine.isInitialized) proactiveEngine.stop()
         shakeDetector?.stop()
         sixthSenseMonitor?.stop()
@@ -1209,9 +1193,8 @@ private fun SkillsShowcaseTab(onTrySkill: (String) -> Unit) {
             SkillShowcaseItem("🧠", "Trí Nhớ Tự Học Về Sếp (MỚI)", "Tự động trích xuất và nhớ mãi thông tin cá nhân/gia đình sếp nhắc tới để phục vụ chuẩn gu", "Tôi tên Minh, con trai tôi tên Bo 8 tuổi, hãy nhớ giúp tôi nhé"),
             SkillShowcaseItem("👁️", "Mắt Thần AI — Camera Vision", "Chụp bài tập của con, hóa đơn, nhãn thuốc, tài liệu tiếng Anh -> phân tích & đọc kết quả", "Mở mắt thần nhìn cái này"),
             SkillShowcaseItem("🏛️", "Hội Đồng 3 Chuyên Gia AI", "Phân thân thành Chiến lược gia + Tâm lý gia + Kẻ Phản biện tranh luận mọi quyết định khó", "Họp hội đồng về việc có nên đổi công việc mới lương cao hơn nhưng xa nhà"),
-            SkillShowcaseItem("🛡️", "Khiên Chống Lừa Đảo 24/7", "Tự quét tin nhắn Zalo/SMS đến (VNeID giả, đòi OTP, link lạ) và báo động đỏ bằng giọng nói", "Kiểm tra lừa đảo: Bạn được tuyển cộng tác viên việc nhẹ lương cao, bấm link bit.ly nhận thưởng"),
+            SkillShowcaseItem("🛡️", "Khiên Kiểm Định Lừa Đảo AI", "Dán hoặc đọc tin nhắn/link nghi ngờ (VNeID giả, đòi OTP, việc nhẹ lương cao) để Lumi phân tích ngay", "Kiểm tra lừa đảo: Bạn được tuyển cộng tác viên việc nhẹ lương cao, bấm link bit.ly nhận thưởng"),
             SkillShowcaseItem("⏳", "Hộp Thời Gian Ký Ức Gia Đình", "Niêm phong lời nhắn kèm ngày giờ gửi cho tương lai của bản thân và con cái", "Hộp thời gian: Chúc con trai luôn mạnh khỏe và học giỏi"),
-            SkillShowcaseItem("📩", "Đọc Thông Báo Rảnh Tay", "Đọc tin nhắn Zalo/SMS đến khi đang lái xe hoặc bận tay", "Đọc thông báo mới"),
             SkillShowcaseItem("🔥", "Đồng Hồ Tập Trung Pomodoro", "Bám trực tiếp trên đầu linh vật nổi ở mọi ứng dụng và chúc mừng khi hết giờ", "Tập trung 25 phút"),
             SkillShowcaseItem("👨‍👧", "Mạng Lưới Linh Vật Gia Đình", "Kết nối máy Bố/Mẹ ↔ máy Con kiểm tra định vị GPS & tìm máy con từ xa", "Kết nối linh vật máy con kiểm tra định vị")
         )
@@ -1512,31 +1495,15 @@ private fun FamilyAndAiSettingsTab(
                     )
                 }
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("📩 Tự động đọc to thông báo đến", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                        Text(
-                            "Đọc tin nhắn Zalo/SMS đến khi đang lái xe hoặc bận tay.",
-                            fontSize = 12.sp,
-                            color = Color(0xFF475569)
-                        )
-                    }
-                    Switch(
-                        checked = liveState.autoReadNotifications,
-                        onCheckedChange = { onToggleAutoReadNotif(it) }
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = onOpenNotificationAccess,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Cấp quyền Đọc Thông Báo & Chống Lừa Đảo")
-                }
+                Text(
+                    text = "✅ Bản Chuẩn An Toàn Play Protect: Đã gỡ quyền Đọc thông báo nền & Device Admin để cài an toàn trên Xiaomi/Samsung. Sếp vẫn có thể dán hoặc đọc tin nhắn nghi ngờ để Khiên Lumi kiểm định lừa đảo!",
+                    fontSize = 11.sp,
+                    color = Color(0xFF15803D),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFFDCFCE7), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                )
             }
         }
 
