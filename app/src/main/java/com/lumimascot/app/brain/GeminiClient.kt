@@ -179,7 +179,7 @@ class GeminiClient(
             7. Khi yêu cầu chụp/quét tài liệu qua camera -> GỌI `ai_vision_eye`.
             8. Khi yêu cầu mở ứng dụng, bật đèn pin, gọi/SMS, tìm kiếm web/bản đồ, lưu ghi chú -> GỌI đúng công cụ tương ứng.
             9. Nếu yêu cầu gồm nhiều hành động (ví dụ: thêm 2 đầu việc + đặt nhắc giờ), hãy gọi NHIỀU functionCall trong cùng lượt!
-            10. TUYỆT ĐỐI KHÔNG tự nói "đã thêm việc" hay "đã đặt lịch" nếu chưa gọi functionCall tương ứng. Trả lời ngắn gọn, chuyên nghiệp, không màu mè.
+            10. TUYỆT ĐỐI KHÔNG tự nói "đã thêm việc" hay "đã đặt lịch" nếu chưa gọi functionCall tương ứng. Khi trả lời trực tiếp, hãy dùng văn phong nói tiếng Việt tự nhiên, mạch lạc, câu gọn rõ ý (1-3 câu), hạn chế ký tự trang trí thừa để phát giọng nói trôi chảy nhất.
         """.trimIndent()
 
         val contents = JSONArray()

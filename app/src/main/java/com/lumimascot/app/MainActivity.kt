@@ -61,6 +61,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -68,6 +69,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -120,6 +122,8 @@ import com.lumimascot.app.skills.WorkTaskSkill
 import com.lumimascot.app.ui.components.LumiExecutiveDeskStage
 import com.lumimascot.app.ui.components.MascotAvatar
 import com.lumimascot.app.ui.theme.LumiMascotTheme
+import com.lumimascot.app.voice.LumiVoicePersona
+import com.lumimascot.app.voice.VoiceEngineMode
 import com.lumimascot.app.voice.VoiceManager
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -189,7 +193,7 @@ class MainActivity : ComponentActivity() {
         runCatching { MascotRenderMode.valueOf(prefs.renderModeName) }
             .onSuccess { MascotStateBus.restoreRenderMode(it) }
 
-        voiceManager = VoiceManager(this)
+        voiceManager = VoiceManager(this, prefs)
         geminiClient = GeminiClient(apiKeyProvider = { prefs.geminiApiKey })
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -357,6 +361,13 @@ class MainActivity : ComponentActivity() {
                     onApiKeyVerified = { reply ->
                         MascotStateBus.setGeminiConnected(true)
                         voiceManager.speak(reply, MascotMood.HAPPY, voiceEnabledState.value)
+                    },
+                    onPreviewVoice = {
+                        voiceManager.speak(
+                            text = "Xin chào! Giọng nói của Lumi đã được nâng cấp mượt mà, tự nhiên và sẵn sàng xử lý công việc cùng bạn.",
+                            mood = MascotMood.HAPPY,
+                            enabled = true
+                        )
                     },
                     onConnectRelay = {
                         relayClient.connect(prefs.backendUrl, prefs.familyId, prefs.deviceId)
@@ -660,6 +671,7 @@ private fun LumiWorkAppRoot(
     onClearNotes: () -> Unit,
     onToggleProactiveChat: (Boolean) -> Unit,
     onApiKeyVerified: (String) -> Unit,
+    onPreviewVoice: () -> Unit,
     onConnectRelay: () -> Unit,
     onDisconnectRelay: () -> Unit,
     onRemoteFamilySkill: (skillId: String, reason: String) -> Unit
@@ -733,6 +745,7 @@ private fun LumiWorkAppRoot(
                     onSelectRenderMode = onSelectRenderMode,
                     onToggleProactiveChat = onToggleProactiveChat,
                     onApiKeyVerified = onApiKeyVerified,
+                    onPreviewVoice = onPreviewVoice,
                     onConnectRelay = onConnectRelay,
                     onDisconnectRelay = onDisconnectRelay,
                     onRemoteFamilySkill = { skillId, reason ->
@@ -1223,6 +1236,7 @@ private fun SettingsAndFamilyTab(
     onSelectRenderMode: (MascotRenderMode) -> Unit,
     onToggleProactiveChat: (Boolean) -> Unit,
     onApiKeyVerified: (String) -> Unit,
+    onPreviewVoice: () -> Unit,
     onConnectRelay: () -> Unit,
     onDisconnectRelay: () -> Unit,
     onRemoteFamilySkill: (skillId: String, reason: String) -> Unit
@@ -1240,6 +1254,19 @@ private fun SettingsAndFamilyTab(
         mutableStateOf(aiKeyFeedback.isNotBlank())
     }
     var isTestingKey by remember { mutableStateOf(false) }
+
+    var voiceEngineMode by remember {
+        mutableStateOf(
+            runCatching { VoiceEngineMode.valueOf(prefs.voiceEngineModeName) }
+                .getOrDefault(VoiceEngineMode.GEMINI_NEURAL)
+        )
+    }
+    var selectedPersona by remember {
+        mutableStateOf(LumiVoicePersona.fromId(prefs.voicePersonaId))
+    }
+    var voiceSpeed by remember {
+        mutableFloatStateOf(prefs.voiceSpeed)
+    }
 
     var serverUrl by remember { mutableStateOf(prefs.backendUrl) }
     var familyName by remember { mutableStateOf("Gia đình của tôi") }
@@ -1381,6 +1408,91 @@ private fun SettingsAndFamilyTab(
                         fontWeight = FontWeight.Medium,
                         color = if (aiKeyIsError) Color(0xFFDC2626) else Color(0xFF15803D)
                     )
+                }
+            }
+        }
+
+        // === 2. GIỌNG NÓI & ĐỘ MƯỢT ÂM THANH ===
+        Text("🎙️ Giọng nói & Độ mượt âm thanh", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(14.dp)
+            ) {
+                Text("Công nghệ giọng đọc:", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    VoiceEngineMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = voiceEngineMode == mode,
+                            onClick = {
+                                voiceEngineMode = mode
+                                prefs.voiceEngineModeName = mode.name
+                            },
+                            label = { Text(mode.labelVi, fontSize = 12.sp) }
+                        )
+                    }
+                }
+                Text(
+                    text = voiceEngineMode.descVi,
+                    fontSize = 12.sp,
+                    color = Color(0xFF475569)
+                )
+
+                Text("Chất giọng Trợ lý:", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(LumiVoicePersona.entries) { persona ->
+                        FilterChip(
+                            selected = selectedPersona == persona,
+                            onClick = {
+                                selectedPersona = persona
+                                prefs.voicePersonaId = persona.voiceId
+                            },
+                            label = { Text(persona.labelVi, fontSize = 12.sp) }
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = String.format("Tốc độ nói: %.2fx", voiceSpeed),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (kotlin.math.abs(voiceSpeed - 1.0f) > 0.01f) {
+                        TextButton(
+                            onClick = {
+                                voiceSpeed = 1.0f
+                                prefs.voiceSpeed = 1.0f
+                            }
+                        ) {
+                            Text("Về chuẩn 1.00x", fontSize = 12.sp)
+                        }
+                    }
+                }
+
+                Slider(
+                    value = voiceSpeed,
+                    onValueChange = { newVal ->
+                        val rounded = (kotlin.math.round(newVal * 20f) / 20f).coerceIn(0.85f, 1.25f)
+                        voiceSpeed = rounded
+                        prefs.voiceSpeed = rounded
+                    },
+                    valueRange = 0.85f..1.25f
+                )
+
+                Button(
+                    onClick = onPreviewVoice,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("🔊 Nghe thử giọng Lumi ngay")
                 }
             }
         }

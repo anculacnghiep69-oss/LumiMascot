@@ -27,13 +27,13 @@ jobs:
       - name: Build Signed Work Release APK
         run: |
           gradle assembleRelease --no-daemon --stacktrace
-          cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/LumiMascot-Work-v1.0.0.apk
+          cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/LumiMascot-Work-v1.0.1.apk
 
       - name: Upload LumiMascot Work Release APK
         uses: actions/upload-artifact@v4
         with:
           name: LumiMascot-Work-APK
-          path: app/build/outputs/apk/release/LumiMascot-Work-v1.0.0.apk
+          path: app/build/outputs/apk/release/LumiMascot-Work-v1.0.1.apk
           retention-days: 30
 
   test-family-backend:

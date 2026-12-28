@@ -42,6 +42,24 @@ class LumiPreferences(context: Context) {
             prefs.edit().putString(KEY_RENDER_MODE, value).commit()
         }
 
+    var voiceEngineModeName: String
+        get() = prefs.getString(KEY_VOICE_ENGINE_MODE, "GEMINI_NEURAL").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_VOICE_ENGINE_MODE, value).commit()
+        }
+
+    var voicePersonaId: String
+        get() = prefs.getString(KEY_VOICE_PERSONA, "Despina").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_VOICE_PERSONA, value).commit()
+        }
+
+    var voiceSpeed: Float
+        get() = prefs.getFloat(KEY_VOICE_SPEED, 1.0f).coerceIn(0.80f, 1.30f)
+        set(value) {
+            prefs.edit().putFloat(KEY_VOICE_SPEED, value.coerceIn(0.80f, 1.30f)).commit()
+        }
+
     // Cấu hình kết nối Gia đình (tùy chọn)
     var backendUrl: String
         get() = prefs.getString(KEY_BACKEND_URL, "http://10.0.2.2:8080").orEmpty()
@@ -181,6 +199,9 @@ class LumiPreferences(context: Context) {
         private const val KEY_PROACTIVE_CHAT = "proactive_chat_enabled"
         private const val KEY_SUIT_STYLE = "suit_style"
         private const val KEY_RENDER_MODE = "render_mode"
+        private const val KEY_VOICE_ENGINE_MODE = "voice_engine_mode"
+        private const val KEY_VOICE_PERSONA = "voice_persona_id"
+        private const val KEY_VOICE_SPEED = "voice_speed_rate"
         private const val KEY_BACKEND_URL = "backend_url"
         private const val KEY_FAMILY_ID = "family_id"
         private const val KEY_INVITE_CODE = "invite_code"

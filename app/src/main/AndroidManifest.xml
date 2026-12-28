@@ -11,6 +11,7 @@
 
     <!-- Khai báo queries bắt buộc trên Android 11+ cho SpeechRecognizer, TTS và mở ứng dụng -->
     <queries>
+        <package android:name="com.google.android.tts" />
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
