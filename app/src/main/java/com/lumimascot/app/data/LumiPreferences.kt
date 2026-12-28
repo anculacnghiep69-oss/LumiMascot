@@ -2,11 +2,12 @@ package com.lumimascot.app.data
 
 import android.content.Context
 import com.lumimascot.app.model.FamilyRole
+import com.lumimascot.app.model.TaskPriority
+import com.lumimascot.app.model.WorkTask
 import org.json.JSONArray
 
 /**
- * Lưu cấu hình cục bộ bằng commit() đồng bộ để đảm bảo Gemini API Key,
- * trí nhớ tự học về người dùng và cài đặt không bao giờ bị mất khi thoát app.
+ * Lưu trữ bền vững Công việc (WorkTask), Ghi chú/Biên bản, Hồ sơ cá nhân, Gemini API Key và cài đặt.
  */
 class LumiPreferences(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("lumi_mascot_prefs", Context.MODE_PRIVATE)
@@ -14,7 +15,6 @@ class LumiPreferences(context: Context) {
     var geminiApiKey: String
         get() = prefs.getString(KEY_GEMINI_API, "").orEmpty().trim()
         set(value) {
-            // Dùng commit() ghi ngay xuống bộ nhớ để chắc chắn lưu thành công tức thì
             prefs.edit().putString(KEY_GEMINI_API, value.trim()).commit()
         }
 
@@ -24,6 +24,25 @@ class LumiPreferences(context: Context) {
             prefs.edit().putBoolean(KEY_VOICE_ENABLED, value).apply()
         }
 
+    var proactiveChatEnabled: Boolean
+        get() = prefs.getBoolean(KEY_PROACTIVE_CHAT, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_PROACTIVE_CHAT, value).commit()
+        }
+
+    var suitStyleName: String
+        get() = prefs.getString(KEY_SUIT_STYLE, "NAVY_EXECUTIVE").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_SUIT_STYLE, value).commit()
+        }
+
+    var renderModeName: String
+        get() = prefs.getString(KEY_RENDER_MODE, "EXECUTIVE_DESK").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_RENDER_MODE, value).commit()
+        }
+
+    // Cấu hình kết nối Gia đình (tùy chọn)
     var backendUrl: String
         get() = prefs.getString(KEY_BACKEND_URL, "http://10.0.2.2:8080").orEmpty()
         set(value) {
@@ -60,73 +79,74 @@ class LumiPreferences(context: Context) {
             prefs.edit().putString(KEY_ROLE, value.name).commit()
         }
 
-    var affectionScore: Int
-        get() = prefs.getInt(KEY_AFFECTION, 10)
-        set(value) {
-            prefs.edit().putInt(KEY_AFFECTION, value).apply()
+    // === QUẢN LÝ DANH SÁCH CÔNG VIỆC (WORK TASKS) ===
+    fun getTasks(): List<WorkTask> {
+        val raw = prefs.getString(KEY_WORK_TASKS, "[]").orEmpty()
+        return try {
+            val arr = JSONArray(raw)
+            List(arr.length()) { idx -> WorkTask.fromJson(arr.getJSONObject(idx)) }
+                .filter { it.title.isNotBlank() }
+        } catch (_: Exception) {
+            emptyList()
         }
+    }
 
-    var suitStyleName: String
-        get() = prefs.getString(KEY_SUIT_STYLE, "NAVY_EXECUTIVE").orEmpty()
-        set(value) {
-            prefs.edit().putString(KEY_SUIT_STYLE, value).commit()
+    fun saveTasks(tasks: List<WorkTask>) {
+        val arr = JSONArray()
+        tasks.take(100).forEach { arr.put(it.toJson()) }
+        prefs.edit().putString(KEY_WORK_TASKS, arr.toString()).commit()
+    }
+
+    fun addTask(title: String, priority: TaskPriority = TaskPriority.NORMAL, dueLabel: String = ""): WorkTask {
+        val task = WorkTask(
+            title = title.trim(),
+            priority = priority,
+            dueLabel = dueLabel.trim()
+        )
+        val updated = listOf(task) + getTasks()
+        saveTasks(updated)
+        return task
+    }
+
+    fun toggleTaskDone(taskId: String): List<WorkTask> {
+        val updated = getTasks().map {
+            if (it.id == taskId) it.copy(done = !it.done) else it
         }
+        saveTasks(updated)
+        return updated
+    }
 
-    var autoReadNotifications: Boolean
-        get() = prefs.getBoolean(KEY_AUTO_READ_NOTIF, false)
-        set(value) {
-            prefs.edit().putBoolean(KEY_AUTO_READ_NOTIF, value).commit()
-        }
+    fun completeTaskByKeyword(keyword: String): WorkTask? {
+        val q = keyword.trim().lowercase()
+        if (q.isEmpty()) return null
+        val current = getTasks().toMutableList()
+        val index = current.indexOfFirst { !it.done && (it.title.lowercase().contains(q) || it.id.equals(q, true)) }
+            .let { idx -> if (idx >= 0) idx else q.toIntOrNull()?.minus(1)?.takeIf { it in current.indices } ?: -1 }
+        if (index < 0) return null
+        val completed = current[index].copy(done = true)
+        current[index] = completed
+        saveTasks(current)
+        return completed
+    }
 
-    var renderModeName: String
-        get() = prefs.getString(KEY_RENDER_MODE, "EXECUTIVE_DESK").orEmpty()
-        set(value) {
-            prefs.edit().putString(KEY_RENDER_MODE, value).commit()
-        }
+    fun deleteCompletedTasks(): List<WorkTask> {
+        val remaining = getTasks().filter { !it.done }
+        saveTasks(remaining)
+        return remaining
+    }
 
-    var scamShieldEnabled: Boolean
-        get() = prefs.getBoolean(KEY_SCAM_SHIELD, true)
-        set(value) {
-            prefs.edit().putBoolean(KEY_SCAM_SHIELD, value).commit()
-        }
-
-    var sixthSenseEnabled: Boolean
-        get() = prefs.getBoolean(KEY_SIXTH_SENSE, true)
-        set(value) {
-            prefs.edit().putBoolean(KEY_SIXTH_SENSE, value).commit()
-        }
-
-    var clapFinderEnabled: Boolean
-        get() = prefs.getBoolean(KEY_CLAP_FINDER, false)
-        set(value) {
-            prefs.edit().putBoolean(KEY_CLAP_FINDER, value).commit()
-        }
-
-    var proactiveChatEnabled: Boolean
-        get() = prefs.getBoolean(KEY_PROACTIVE_CHAT, true)
-        set(value) {
-            prefs.edit().putBoolean(KEY_PROACTIVE_CHAT, value).commit()
-        }
-
-    var interpreterTargetLang: String
-        get() = prefs.getString(KEY_INTERPRETER_LANG, "en").orEmpty()
-        set(value) {
-            prefs.edit().putString(KEY_INTERPRETER_LANG, value).commit()
-        }
-
+    // === GHI CHÚ & BIÊN BẢN HỌP ===
     fun getNotes(): List<String> = readJsonList(KEY_NOTES)
 
     fun addNote(note: String): List<String> {
-        val updated = (listOf(note.trim()) + getNotes()).distinct().take(40)
+        val updated = (listOf(note.trim()) + getNotes()).distinct().take(50)
         writeJsonList(KEY_NOTES, updated)
         return updated
     }
 
     fun clearNotes() = writeJsonList(KEY_NOTES, emptyList())
 
-    /**
-     * Hồ sơ trí nhớ dài hạn tự học về sếp & gia đình (tên, sở thích, con cái, thói quen).
-     */
+    // === HỒ SƠ CÁ NHÂN / NGỮ CẢNH CÔNG VIỆC ===
     fun getPersonalMemories(): List<String> = readJsonList(KEY_PERSONAL_MEMORIES)
 
     fun addPersonalMemory(fact: String): List<String> {
@@ -138,14 +158,6 @@ class LumiPreferences(context: Context) {
     }
 
     fun clearPersonalMemories() = writeJsonList(KEY_PERSONAL_MEMORIES, emptyList())
-
-    fun getTimeCapsules(): List<String> = readJsonList(KEY_TIME_CAPSULES)
-
-    fun addTimeCapsule(entry: String): List<String> {
-        val updated = (listOf(entry.trim()) + getTimeCapsules()).take(50)
-        writeJsonList(KEY_TIME_CAPSULES, updated)
-        return updated
-    }
 
     private fun readJsonList(key: String): List<String> {
         val raw = prefs.getString(key, "[]").orEmpty()
@@ -166,23 +178,17 @@ class LumiPreferences(context: Context) {
     companion object {
         private const val KEY_GEMINI_API = "gemini_api_key"
         private const val KEY_VOICE_ENABLED = "voice_reply_enabled"
+        private const val KEY_PROACTIVE_CHAT = "proactive_chat_enabled"
+        private const val KEY_SUIT_STYLE = "suit_style"
+        private const val KEY_RENDER_MODE = "render_mode"
         private const val KEY_BACKEND_URL = "backend_url"
         private const val KEY_FAMILY_ID = "family_id"
         private const val KEY_INVITE_CODE = "invite_code"
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_CHILD_DEVICE_ID = "child_device_id"
         private const val KEY_ROLE = "family_role"
-        private const val KEY_AFFECTION = "affection_score"
-        private const val KEY_SUIT_STYLE = "suit_style"
-        private const val KEY_RENDER_MODE = "render_mode"
-        private const val KEY_AUTO_READ_NOTIF = "auto_read_notif"
-        private const val KEY_SCAM_SHIELD = "scam_shield_enabled"
-        private const val KEY_SIXTH_SENSE = "sixth_sense_enabled"
-        private const val KEY_CLAP_FINDER = "clap_finder_enabled"
-        private const val KEY_PROACTIVE_CHAT = "proactive_chat_enabled"
-        private const val KEY_INTERPRETER_LANG = "interpreter_lang"
+        private const val KEY_WORK_TASKS = "work_tasks_json"
         private const val KEY_NOTES = "saved_notes_json"
         private const val KEY_PERSONAL_MEMORIES = "personal_memories_json"
-        private const val KEY_TIME_CAPSULES = "time_capsules_json"
     }
 }

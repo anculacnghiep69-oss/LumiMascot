@@ -28,7 +28,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -55,19 +54,15 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.lumimascot.app.MainActivity
-import com.lumimascot.app.model.MascotMood
 import com.lumimascot.app.model.MascotStateBus
-import com.lumimascot.app.skills.FlashlightSkill
-import com.lumimascot.app.system.ShakeDetector
 import com.lumimascot.app.ui.components.MascotAvatar
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 /**
- * ForegroundService hiển thị linh vật Lumi mặc vest 3D "sinh hoạt" sống động trên mọi ứng dụng Android:
- * - Đồng bộ cảm xúc, trang phục Vest 3D, lời nói, thông báo mới và đồng hồ Pomodoro qua [MascotStateBus]
- * - Cảm biến lắc điện thoại gọi Lumi ([ShakeDetector])
- * - Thanh công cụ mini nổi khi chạm: 🎙️ Nói chuyện, 🔦 Đèn pin, 💙 Vuốt ve, 🏠 Mở App
+ * Linh vật Trợ lý Công việc nổi trên màn hình:
+ * - Hiển thị số đầu việc tồn đọng & đồng hồ tập trung Pomodoro trực tiếp
+ * - Thanh hành động nhanh phục vụ công việc: 🎙️ Giao việc giọng nói, 📋 Mở Bảng việc, 🏠 Mở Trợ lý
  */
 class MascotOverlayService : Service() {
 
@@ -75,7 +70,6 @@ class MascotOverlayService : Service() {
     private var overlayView: ComposeView? = null
     private var lifecycleOwner: OverlayLifecycleOwner? = null
     private lateinit var windowParams: WindowManager.LayoutParams
-    private var shakeDetector: ShakeDetector? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -85,13 +79,6 @@ class MascotOverlayService : Service() {
         startForeground(NOTIFICATION_ID, createForegroundNotification())
         MascotStateBus.setOverlayActive(true)
         attachMascotOverlay()
-
-        shakeDetector = ShakeDetector(this) {
-            MascotStateBus.updateMood(
-                MascotMood.HAPPY,
-                "Ối! Chóng mặt quá sếp ơi 😆 Sếp lắc gọi em có việc gì ạ?"
-            )
-        }.also { it.start() }
     }
 
     private fun attachMascotOverlay() {
@@ -128,7 +115,7 @@ class MascotOverlayService : Service() {
             setViewTreeViewModelStoreOwner(owner)
             setViewTreeSavedStateRegistryOwner(owner)
             setContent {
-                FloatingMascotStage(
+                FloatingWorkAssistant(
                     onDrag = { dx, dy ->
                         windowParams.x += dx.roundToInt()
                         windowParams.y += dy.roundToInt()
@@ -141,19 +128,14 @@ class MascotOverlayService : Service() {
                         }
                         startActivity(voiceIntent)
                     },
-                    onToggleFlashlight = {
-                        val nextOn = !MascotStateBus.state.value.isFlashlightOn
-                        val res = FlashlightSkill.setTorch(this@MascotOverlayService, nextOn)
-                        if (res.isSuccess) {
-                            MascotStateBus.updateMood(
-                                MascotMood.HAPPY,
-                                if (nextOn) "Đã BẬT đèn pin 🔦" else "Đã TẮT đèn pin ✨"
-                            )
-                        } else {
-                            MascotStateBus.updateMood(MascotMood.ALERT, "Máy này không hỗ trợ đèn flash")
+                    onOpenTasksTab = {
+                        val tasksIntent = Intent(this@MascotOverlayService, MainActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            putExtra(MainActivity.EXTRA_OPEN_TAB, 1)
                         }
+                        startActivity(tasksIntent)
                     },
-                    onOpenDashboard = {
+                    onOpenAssistant = {
                         val openIntent = Intent(this@MascotOverlayService, MainActivity::class.java).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                         }
@@ -169,8 +151,6 @@ class MascotOverlayService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
-        shakeDetector?.stop()
-        shakeDetector = null
         MascotStateBus.setOverlayActive(false)
         overlayView?.let {
             windowManager.removeView(it)
@@ -189,7 +169,7 @@ class MascotOverlayService : Service() {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Linh vật Lumi đang hoạt động",
+            "Trợ lý Công việc Lumi",
             NotificationManager.IMPORTANCE_LOW
         )
         manager.createNotificationChannel(channel)
@@ -203,8 +183,8 @@ class MascotOverlayService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Trợ lý Lumi đang trực trên màn hình")
-            .setContentText("Chạm hoặc lắc nhẹ điện thoại để tương tác với Lumi")
+            .setContentTitle("Trợ lý Công việc Lumi đang trực")
+            .setContentText("Chạm vào Lumi để giao việc nhanh bằng giọng nói")
             .setContentIntent(openAppIntent)
             .setOngoing(true)
             .build()
@@ -217,35 +197,22 @@ class MascotOverlayService : Service() {
 }
 
 @Composable
-private fun FloatingMascotStage(
+private fun FloatingWorkAssistant(
     onDrag: (dx: Float, dy: Float) -> Unit,
     onQuickVoice: () -> Unit,
-    onToggleFlashlight: () -> Unit,
-    onOpenDashboard: () -> Unit
+    onOpenTasksTab: () -> Unit,
+    onOpenAssistant: () -> Unit
 ) {
     val liveState by MascotStateBus.state.collectAsState()
     var showQuickDock by remember { mutableStateOf(false) }
     var showBubble by remember { mutableStateOf(true) }
-    var lastTouchedAt by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(15_000L)
-            val idleMs = System.currentTimeMillis() - lastTouchedAt
-            val current = MascotStateBus.state.value
-            if (!current.isListening && !current.isSpeaking && current.focusRemainingSeconds == 0) {
-                if (idleMs > 45_000L && current.mood != MascotMood.SLEEPY) {
-                    MascotStateBus.updateMood(MascotMood.SLEEPY, "Ngáp... sếp quên em rồi sao 😴")
-                    showBubble = true
-                } else if (idleMs in 15_000L..44_999L) {
-                    showBubble = false
-                }
-            }
-        }
-    }
-
-    LaunchedEffect(liveState.bubbleText, liveState.isListening, liveState.isSpeaking) {
+    LaunchedEffect(liveState.bubbleText) {
         showBubble = true
+        delay(8000L)
+        if (!liveState.isListening && !liveState.isSpeaking) {
+            showBubble = false
+        }
     }
 
     Column(
@@ -254,7 +221,6 @@ private fun FloatingMascotStage(
             .pointerInput(Unit) {
                 detectDragGestures { change, dragAmount ->
                     change.consume()
-                    lastTouchedAt = System.currentTimeMillis()
                     onDrag(dragAmount.x, dragAmount.y)
                 }
             }
@@ -263,15 +229,28 @@ private fun FloatingMascotStage(
             val mins = liveState.focusRemainingSeconds / 60
             val secs = liveState.focusRemainingSeconds % 60
             Text(
-                text = String.format("🔥 %02d:%02d", mins, secs),
+                text = String.format("⏱️ %02d:%02d", mins, secs),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color.White,
                 modifier = Modifier
                     .shadow(4.dp, RoundedCornerShape(14.dp))
                     .background(Color(0xFF4F46E5), RoundedCornerShape(14.dp))
-                    .clickable { onOpenDashboard() }
+                    .clickable { onOpenAssistant() }
                     .padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+        } else if (liveState.pendingTasksCount > 0) {
+            Text(
+                text = "📋 ${liveState.pendingTasksCount} việc cần làm",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
+                modifier = Modifier
+                    .shadow(4.dp, RoundedCornerShape(12.dp))
+                    .background(Color(0xFF0F172A), RoundedCornerShape(12.dp))
+                    .clickable { onOpenTasksTab() }
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
             )
             Spacer(modifier = Modifier.height(4.dp))
         }
@@ -285,7 +264,7 @@ private fun FloatingMascotStage(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .widthIn(max = 195.dp)
+                    .widthIn(max = 190.dp)
                     .shadow(4.dp, RoundedCornerShape(14.dp))
                     .background(Color.White.copy(alpha = 0.96f), RoundedCornerShape(14.dp))
                     .clickable { showBubble = false }
@@ -294,52 +273,37 @@ private fun FloatingMascotStage(
             Spacer(modifier = Modifier.height(4.dp))
         }
 
-        // Linh vật Lumi 3D mặc vest (Pixar 3D siêu nét hoặc 3D Xoay 360°)
         MascotAvatar(
             mood = liveState.mood,
-            size = 104.dp,
+            size = 96.dp,
             isListening = liveState.isListening,
             isSpeaking = liveState.isSpeaking,
             suitStyle = liveState.suitStyle,
-            renderMode = liveState.renderMode,
-            enableTouch360 = false,
-            autoSpin360 = true,
             modifier = Modifier.clickable {
-                lastTouchedAt = System.currentTimeMillis()
                 showQuickDock = !showQuickDock
-                if (liveState.mood == MascotMood.SLEEPY) {
-                    MascotStateBus.updateMood(MascotMood.HAPPY, "Dạ có mặt ngay thưa sếp! 🎩✨")
-                }
             }
         )
 
-        // Thanh hành động nhanh nổi ngay dưới chân Lumi
         if (showQuickDock) {
             Spacer(modifier = Modifier.height(4.dp))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
                     .shadow(6.dp, RoundedCornerShape(20.dp))
-                    .background(Color(0xFF0F172A).copy(alpha = 0.92f), RoundedCornerShape(20.dp))
+                    .background(Color(0xFF0F172A).copy(alpha = 0.94f), RoundedCornerShape(20.dp))
                     .padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
-                OverlayMiniAction(label = "🎙️ Nói") {
-                    lastTouchedAt = System.currentTimeMillis()
+                OverlayMiniAction(label = "🎙️ Giao việc") {
                     showQuickDock = false
                     onQuickVoice()
                 }
-                OverlayMiniAction(label = if (liveState.isFlashlightOn) "🔦 Tắt" else "🔦 Đèn") {
-                    lastTouchedAt = System.currentTimeMillis()
-                    onToggleFlashlight()
-                }
-                OverlayMiniAction(label = "💙 Vuốt") {
-                    lastTouchedAt = System.currentTimeMillis()
-                    MascotStateBus.petMascot()
+                OverlayMiniAction(label = "📋 Việc (${liveState.pendingTasksCount})") {
+                    showQuickDock = false
+                    onOpenTasksTab()
                 }
                 OverlayMiniAction(label = "🏠 Mở") {
-                    lastTouchedAt = System.currentTimeMillis()
                     showQuickDock = false
-                    onOpenDashboard()
+                    onOpenAssistant()
                 }
             }
         }

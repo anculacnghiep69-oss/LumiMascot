@@ -8,10 +8,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Động cơ Trí Tuệ Chủ Động (Proactive Companion Engine):
- * Không thụ động chờ sếp hỏi mới trả lời! Khi sếp im lặng một khoảng thời gian tự nhiên
- * (18 giây đầu khi mở văn phòng, và mỗi 55 giây rảnh rỗi sau đó), Lumi tự quan sát ngữ cảnh
- * và CHỦ ĐỘNG mở lời hỏi thăm, gợi chuyện hoặc nhắc việc tinh tế với sếp!
+ * Nhắc tiến độ công việc chủ động (chỉ chạy khi người dùng bật trong Cài đặt,
+ * chu kỳ thưa 3 phút/lần và không bao giờ ngắt quãng lúc đang làm việc).
  */
 class ProactiveCompanionEngine(
     private val scope: CoroutineScope,
@@ -21,10 +19,6 @@ class ProactiveCompanionEngine(
     private var monitorJob: Job? = null
     @Volatile
     private var lastInteractionMs: Long = System.currentTimeMillis()
-    @Volatile
-    private var hasGreetedInitial = false
-    @Volatile
-    private var isGenerating = false
 
     fun recordUserActivity() {
         lastInteractionMs = System.currentTimeMillis()
@@ -35,17 +29,13 @@ class ProactiveCompanionEngine(
         lastInteractionMs = System.currentTimeMillis()
         monitorJob = scope.launch {
             while (isActive) {
-                delay(5000L)
+                delay(15_000L)
                 val state = MascotStateBus.state.value
                 if (!state.proactiveChatEnabled) continue
-                if (state.isListening || state.isSpeaking || isGenerating) continue
-                // Không làm phiền khi sếp đang chạy đồng hồ tập trung Pomodoro
-                if (state.focusRemainingSeconds > 0) continue
+                if (state.isListening || state.isSpeaking || state.focusRemainingSeconds > 0) continue
 
                 val idleMs = System.currentTimeMillis() - lastInteractionMs
-                val thresholdMs = if (!hasGreetedInitial) 18_000L else 55_000L
-                if (idleMs >= thresholdMs) {
-                    hasGreetedInitial = true
+                if (idleMs >= 180_000L) {
                     triggerProactiveNow()
                 }
             }
@@ -58,21 +48,8 @@ class ProactiveCompanionEngine(
     }
 
     fun triggerProactiveNow() {
-        if (isGenerating) return
-        isGenerating = true
         lastInteractionMs = System.currentTimeMillis()
-        scope.launch {
-            try {
-                val state = MascotStateBus.state.value
-                val question = brain.generateProactiveStarter(
-                    ambientLux = state.ambientLux,
-                    batteryTempC = state.batteryTempC
-                )
-                lastInteractionMs = System.currentTimeMillis()
-                onProactiveMessage(question)
-            } finally {
-                isGenerating = false
-            }
-        }
+        val briefing = brain.buildWorkBriefing()
+        onProactiveMessage(briefing)
     }
 }

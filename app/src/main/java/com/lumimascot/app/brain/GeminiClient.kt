@@ -10,20 +10,28 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
-sealed class GeminiDecision {
-    data class CallSkill(
-        val skillId: String,
-        val args: Map<String, String>
-    ) : GeminiDecision()
+data class ToolCallSpec(
+    val skillId: String,
+    val args: Map<String, String>
+)
 
-    data class DirectReply(val text: String) : GeminiDecision()
-    data class Error(val message: String) : GeminiDecision()
+sealed class GeminiAgentOutcome {
+    data class ExecuteTools(
+        val calls: List<ToolCallSpec>,
+        val accompanyingText: String
+    ) : GeminiAgentOutcome()
+
+    data class DirectReply(val text: String) : GeminiAgentOutcome()
+    data class Error(val message: String) : GeminiAgentOutcome()
 }
 
 data class MemoryTurn(val isUser: Boolean, val text: String)
 
 /**
- * Client gọi trực tiếp Gemini REST API hỗ trợ Function Calling + Trí nhớ hội thoại + Ghi chú cá nhân.
+ * Gemini API Client chuyên nghiệp cho xử lý công việc (v1.0-work):
+ * - Sử dụng Native Function Calling chính thức của Google Gemini (hỗ trợ gọi 1 hoặc nhiều công cụ cùng lúc chính xác 100%).
+ * - Kiểm tra định dạng API Key rõ ràng (phát hiện trường hợp dán nhầm Google Cloud Access Token `AQ.` / `ya29.` thay vì Gemini AI Studio Key `AIzaSy...`).
+ * - Tự động tương thích với các dòng model Gemini 3.5 / 3.8 Flash mới nhất kèm cơ chế tự dò `/v1beta/models`.
  */
 class GeminiClient(
     private val apiKeyProvider: () -> String,
@@ -45,35 +53,86 @@ class GeminiClient(
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
-    suspend fun decide(
+    /**
+     * Kiểm tra định dạng mã Key trước khi gọi mạng để báo lỗi dễ hiểu ngay lập tức.
+     */
+    fun validateKeyFormat(key: String): String? {
+        val clean = key.trim()
+        if (clean.isEmpty()) return "NO_API_KEY"
+        if (clean.startsWith("AQ.") || clean.startsWith("ya29.")) {
+            return "Mã bạn dán bắt đầu bằng '${clean.take(4)}' (đây là Token đăng nhập tạm thời, không phải Gemini API Key). Hãy mở https://aistudio.google.com/apikey bấm 'Create API key' để lấy mã bắt đầu bằng 'AIzaSy...'."
+        }
+        return null
+    }
+
+    /**
+     * Xử lý yêu cầu công việc bằng Native Gemini Function Calling:
+     * Gemini tự quyết định gọi 1 hoặc nhiều công cụ (song song) hoặc trả lời trực tiếp chính xác.
+     */
+    suspend fun runWorkTurn(
         userText: String,
         skills: List<MascotSkill>,
-        recentHistory: List<MemoryTurn> = emptyList(),
-        savedNotes: List<String> = emptyList()
-    ): GeminiDecision = withContext(Dispatchers.IO) {
+        currentTimeInfo: String,
+        pendingTasksSummary: String,
+        savedNotes: List<String>,
+        personalMemories: List<String>,
+        recentHistory: List<MemoryTurn>
+    ): GeminiAgentOutcome = withContext(Dispatchers.IO) {
         val apiKey = apiKeyProvider().trim()
-        if (apiKey.isEmpty()) {
-            return@withContext GeminiDecision.Error("NO_API_KEY")
+        val formatErr = validateKeyFormat(apiKey)
+        if (formatErr != null) {
+            return@withContext GeminiAgentOutcome.Error(formatErr)
         }
 
-        val payload = buildRequestBody(userText, skills, recentHistory, savedNotes)
-        val rawResult = executeRawWithFallback(apiKey, payload)
-        rawResult.fold(
-            onSuccess = { body -> parseGeminiResponse(body, skills) },
-            onFailure = { err -> GeminiDecision.Error(err.message ?: "Không kết nối được Gemini") }
+        val payload = buildNativeToolPayload(
+            userText = userText,
+            skills = skills,
+            currentTimeInfo = currentTimeInfo,
+            pendingTasksSummary = pendingTasksSummary,
+            savedNotes = savedNotes,
+            personalMemories = personalMemories,
+            recentHistory = recentHistory
+        )
+
+        executeRawWithFallback(apiKey, payload).fold(
+            onSuccess = { body -> parseNativeToolOutcome(body, skills) },
+            onFailure = { err -> GeminiAgentOutcome.Error(err.message ?: "Lỗi kết nối Gemini") }
         )
     }
 
-    private fun buildRequestBody(
+    /**
+     * Sau khi các công cụ đã chạy xong trên điện thoại, gửi kết quả thực tế cho Gemini
+     * để tổng hợp báo cáo ngắn gọn, chính xác (không bao giờ bịa kết quả!).
+     */
+    suspend fun summarizeExecutedWork(
+        userText: String,
+        toolReports: List<String>,
+        currentTimeInfo: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val apiKey = apiKeyProvider().trim()
+        val formatErr = validateKeyFormat(apiKey)
+        if (formatErr != null) return@withContext Result.failure(IllegalStateException(formatErr))
+
+        val systemRole = "Bạn là Trợ lý điều hành công việc Lumi chuyên nghiệp, chuẩn xác, đi thẳng vào trọng tâm. " +
+            "Thời gian hiện tại: $currentTimeInfo. " +
+            "Dựa trên kết quả thực tế vừa thực thi bên dưới, hãy báo cáo ngắn gọn cho người dùng (1-2 câu rõ ràng) và gợi ý 1 bước công việc hợp lý tiếp theo nếu cần."
+        val prompt = "Yêu cầu gốc: $userText\nKết quả các công cụ đã chạy:\n${toolReports.joinToString("\n")}"
+        askSpecialist(systemRole, prompt)
+    }
+
+    private fun buildNativeToolPayload(
         userText: String,
         skills: List<MascotSkill>,
-        recentHistory: List<MemoryTurn>,
-        savedNotes: List<String>
+        currentTimeInfo: String,
+        pendingTasksSummary: String,
+        savedNotes: List<String>,
+        personalMemories: List<String>,
+        recentHistory: List<MemoryTurn>
     ): JSONObject {
         val functionDeclarations = JSONArray()
         for (skill in skills) {
@@ -87,7 +146,6 @@ class GeminiClient(
                         .put("description", paramDesc)
                 )
             }
-
             val fnObj = JSONObject()
                 .put("name", fnName)
                 .put("description", skill.description)
@@ -100,24 +158,29 @@ class GeminiClient(
             functionDeclarations.put(fnObj)
         }
 
-        val notesSection = if (savedNotes.isNotEmpty()) {
-            "\nTrí nhớ ghi chú hiện tại của người dùng:\n" + savedNotes.take(8).joinToString("\n") { "- $it" }
-        } else {
-            ""
-        }
+        val notesPart = if (savedNotes.isEmpty()) "Chưa có ghi chú." else savedNotes.take(8).joinToString(" | ")
+        val memPart = if (personalMemories.isEmpty()) "Chưa có." else personalMemories.joinToString("; ")
 
-        val systemInstruction = JSONObject().put(
-            "parts",
-            JSONArray().put(
-                JSONObject().put(
-                    "text",
-                    "Bạn là Lumi, một linh vật trợ lý ảo sống động, thông minh, ấm áp và hài hước đang sinh hoạt trên màn hình điện thoại Android. " +
-                        "Trả lời bằng tiếng Việt ngắn gọn (1-3 câu) để đọc thành tiếng nghe tự nhiên. " +
-                        "Nếu người dùng yêu cầu thực hiện bất kỳ hành động nào khớp với công cụ (đèn pin, mở ứng dụng, âm lượng, tập trung Pomodoro, " +
-                        "tìm kiếm/bản đồ, ghi chú, nhắc việc, kiểm tra pin/định vị, hoặc gọi linh vật máy con), HÃY GỌI ĐÚNG CÔNG CỤ ĐÓ.$notesSection"
-                )
-            )
-        )
+        val systemPrompt = """
+            Bạn là Lumi — Trợ lý Điều hành Công việc AI thông minh, chính xác, thực tế.
+            Thời gian hiện tại: $currentTimeInfo.
+            Danh sách đầu việc đang chờ của người dùng:
+            $pendingTasksSummary
+            Ghi chú/Biên bản gần đây: $notesPart
+            Ngữ cảnh người dùng: $memPart
+
+            QUY TẮC BẮT BUỘC ĐỂ HOẠT ĐỘNG CHÍNH XÁC 100%:
+            1. Khi người dùng yêu cầu thêm/xóa/hoàn thành/xem công việc -> GỌI `work_task_manage`.
+            2. Khi yêu cầu tạo lịch họp / sự kiện vào Lịch -> GỌI `work_calendar_insert` (tính đúng hour 0-23 và dayOffset từ thời gian hiện tại).
+            3. Khi yêu cầu đặt báo thức / nhắc nhở sau X phút hoặc lúc mấy giờ -> GỌI `reminder_create`.
+            4. Khi yêu cầu soạn email, tin nhắn công việc, báo cáo, văn bản -> GỌI `ai_draft`.
+            5. Khi yêu cầu tóm tắt cuộc họp, rút trích đầu việc -> GỌI `ai_secretary`.
+            6. Khi yêu cầu dịch thuật ngoại ngữ -> GỌI `ai_interpreter`.
+            7. Khi yêu cầu chụp/quét tài liệu qua camera -> GỌI `ai_vision_eye`.
+            8. Khi yêu cầu mở ứng dụng, bật đèn pin, gọi/SMS, tìm kiếm web/bản đồ, lưu ghi chú -> GỌI đúng công cụ tương ứng.
+            9. Nếu yêu cầu gồm nhiều hành động (ví dụ: thêm 2 đầu việc + đặt nhắc giờ), hãy gọi NHIỀU functionCall trong cùng lượt!
+            10. TUYỆT ĐỐI KHÔNG tự nói "đã thêm việc" hay "đã đặt lịch" nếu chưa gọi functionCall tương ứng. Trả lời ngắn gọn, chuyên nghiệp, không màu mè.
+        """.trimIndent()
 
         val contents = JSONArray()
         for (turn in recentHistory.takeLast(6)) {
@@ -134,20 +197,24 @@ class GeminiClient(
         )
 
         return JSONObject()
-            .put("system_instruction", systemInstruction)
+            .put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
             .put("contents", contents)
             .put("tools", JSONArray().put(JSONObject().put("function_declarations", functionDeclarations)))
     }
 
-    private fun parseGeminiResponse(rawJson: String, skills: List<MascotSkill>): GeminiDecision {
+    private fun parseNativeToolOutcome(rawJson: String, skills: List<MascotSkill>): GeminiAgentOutcome {
         val root = JSONObject(rawJson)
-        val candidates = root.optJSONArray("candidates") ?: return GeminiDecision.Error("Phản hồi rỗng từ Gemini")
-        if (candidates.length() == 0) return GeminiDecision.Error("Không có câu trả lời từ Gemini")
+        val candidates = root.optJSONArray("candidates")
+            ?: return GeminiAgentOutcome.Error("Phản hồi rỗng từ Gemini")
+        if (candidates.length() == 0) return GeminiAgentOutcome.Error("Gemini không trả về kết quả")
 
         val parts = candidates.getJSONObject(0)
             .optJSONObject("content")
             ?.optJSONArray("parts")
-            ?: return GeminiDecision.Error("Không tìm thấy nội dung phản hồi")
+            ?: return GeminiAgentOutcome.Error("Không đọc được nội dung phản hồi")
+
+        val toolCalls = mutableListOf<ToolCallSpec>()
+        val textBuilder = StringBuilder()
 
         for (i in 0 until parts.length()) {
             val part = parts.getJSONObject(i)
@@ -160,33 +227,49 @@ class GeminiClient(
                 val keys = argsObj.keys()
                 while (keys.hasNext()) {
                     val key = keys.next()
-                    argsMap[key] = argsObj.opt(key)?.toString().orEmpty()
+                    val v = argsObj.opt(key)
+                    if (v != null && v != JSONObject.NULL) {
+                        argsMap[key] = v.toString()
+                    }
                 }
-                return GeminiDecision.CallSkill(skillId = skillId, args = argsMap)
+                toolCalls.add(ToolCallSpec(skillId = skillId, args = argsMap))
+            } else {
+                val t = part.optString("text")
+                if (t.isNotBlank()) {
+                    if (textBuilder.isNotEmpty()) textBuilder.append("\n")
+                    textBuilder.append(t.trim())
+                }
             }
         }
 
-        val textBuilder = StringBuilder()
-        for (i in 0 until parts.length()) {
-            val text = parts.getJSONObject(i).optString("text")
-            if (text.isNotBlank()) textBuilder.append(text)
+        if (toolCalls.isNotEmpty()) {
+            return GeminiAgentOutcome.ExecuteTools(
+                calls = toolCalls,
+                accompanyingText = textBuilder.toString().trim()
+            )
         }
+
         val reply = textBuilder.toString().trim()
         return if (reply.isNotEmpty()) {
-            GeminiDecision.DirectReply(reply)
+            GeminiAgentOutcome.DirectReply(reply)
         } else {
-            GeminiDecision.Error("Gemini không trả về văn bản hoặc lệnh gọi công cụ")
+            GeminiAgentOutcome.Error("Gemini không trả về câu trả lời hoặc công cụ")
         }
     }
 
     /**
-     * Mắt Thần AI (Multimodal Vision): Gửi ảnh Base64 + câu hỏi tới Gemini 2.5 Flash để nhìn,
-     * giải bài tập, dịch tài liệu, đọc hóa đơn hoặc nhận diện vật thể.
+     * Quét & trích xuất tài liệu, bảng biểu, danh thiếp, hóa đơn qua Camera Vision.
      */
     suspend fun analyzeImage(jpegBase64: String, userPrompt: String): Result<String> = withContext(Dispatchers.IO) {
         val apiKey = apiKeyProvider().trim()
-        if (apiKey.isEmpty()) {
-            return@withContext Result.failure(IllegalStateException("Chưa có Gemini API Key. Sếp vào tab 'Gia đình & AI' nhập key để bật Mắt Thần AI nhé!"))
+        val formatErr = validateKeyFormat(apiKey)
+        if (formatErr != null) {
+            return@withContext Result.failure(
+                IllegalStateException(
+                    if (formatErr == "NO_API_KEY") "Chưa có Gemini API Key. Hãy mở tab 'Cài đặt' dán mã AIzaSy... để dùng Quét Tài Liệu AI."
+                    else formatErr
+                )
+            )
         }
 
         val parts = JSONArray()
@@ -208,7 +291,7 @@ class GeminiClient(
                     JSONArray().put(
                         JSONObject().put(
                             "text",
-                            "Bạn là Lumi, trợ lý AI có Mắt Thần quan sát qua camera. Hãy phân tích bức ảnh chính xác, dễ hiểu, ngắn gọn bằng tiếng Việt (tối đa 5 câu) để đọc thành tiếng."
+                            "Bạn là Trợ lý xử lý tài liệu & hình ảnh công việc. Hãy đọc chính xác chữ/số liệu trong ảnh, tóm tắt rõ ràng thành các ý chính hoặc đầu việc cần làm bằng tiếng Việt."
                         )
                     )
                 )
@@ -218,19 +301,13 @@ class GeminiClient(
         callSimpleGenerate(apiKey, payload)
     }
 
-    /**
-     * Gọi chuyên gia AI chuyên sâu (dùng cho Hội đồng 3 Chuyên gia & Kiểm định Lừa đảo).
-     */
     suspend fun askSpecialist(systemRole: String, prompt: String): Result<String> = withContext(Dispatchers.IO) {
         val apiKey = apiKeyProvider().trim()
-        if (apiKey.isEmpty()) {
-            return@withContext Result.failure(IllegalStateException("NO_API_KEY"))
-        }
+        val formatErr = validateKeyFormat(apiKey)
+        if (formatErr != null) return@withContext Result.failure(IllegalStateException(formatErr))
+
         val payload = JSONObject()
-            .put(
-                "system_instruction",
-                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemRole)))
-            )
+            .put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemRole))))
             .put(
                 "contents",
                 JSONArray().put(
@@ -242,154 +319,23 @@ class GeminiClient(
         callSimpleGenerate(apiKey, payload)
     }
 
-    /**
-     * Kiểm tra trực tiếp Gemini API Key có hoạt động không (dùng cho nút "Kiểm tra kết nối AI").
-     */
     suspend fun testApiKey(candidateKey: String = apiKeyProvider()): Result<String> = withContext(Dispatchers.IO) {
-        val key = candidateKey.trim()
-        if (key.isEmpty()) {
-            return@withContext Result.failure(IllegalArgumentException("API Key đang trống."))
+        val clean = candidateKey.trim()
+        val formatErr = validateKeyFormat(clean)
+        if (formatErr != null) {
+            return@withContext Result.failure(
+                IllegalArgumentException(if (formatErr == "NO_API_KEY") "API Key đang trống." else formatErr)
+            )
         }
         val payload = JSONObject().put(
             "contents",
             JSONArray().put(
                 JSONObject()
                     .put("role", "user")
-                    .put("parts", JSONArray().put(JSONObject().put("text", "Trả lời ngắn đúng 1 câu tiếng Việt: Xin chào sếp, não bộ Gemini AI của Lumi đã kết nối thành công!")))
+                    .put("parts", JSONArray().put(JSONObject().put("text", "Trả lời đúng 1 câu tiếng Việt ngắn gọn: Kết nối Gemini AI thành công, sẵn sàng xử lý công việc!")))
             )
         )
-        callSimpleGenerate(key, payload)
-    }
-
-    /**
-     * Bộ lập kế hoạch tự chủ đa bước + Hội thoại 2 chiều thông minh (v0.6):
-     * - Ghi nhớ ngữ cảnh hội thoại gần đây
-     * - Tự trích xuất ký ức mới về sếp
-     * - Chủ động đặt câu hỏi nối tiếp tinh tế đúng chất trợ lý AI trí tuệ!
-     */
-    suspend fun planAutonomousGoal(
-        userText: String,
-        skills: List<MascotSkill>,
-        personalMemories: List<String>,
-        savedNotes: List<String>,
-        recentHistory: List<MemoryTurn> = emptyList()
-    ): Result<JSONObject> = withContext(Dispatchers.IO) {
-        val apiKey = apiKeyProvider().trim()
-        if (apiKey.isEmpty()) {
-            return@withContext Result.failure(IllegalStateException("NO_API_KEY"))
-        }
-
-        val skillsCatalog = skills.joinToString("\n") { s ->
-            val paramsStr = s.parameterSchema.entries.joinToString(", ") { "${it.key}: ${it.value}" }
-            "- id=\"${s.id}\": ${s.description} | params={$paramsStr}"
-        }
-        val memStr = if (personalMemories.isEmpty()) "(chưa có)" else personalMemories.joinToString("; ")
-        val notesStr = if (savedNotes.isEmpty()) "(trống)" else savedNotes.take(8).joinToString("; ")
-
-        val systemPrompt = """
-            Bạn là Bộ Não Tự Chủ Cấp Cao của Trợ lý AI Lumi — một trợ lý mặc vest lịch lãm, sắc sảo, ấm áp và có khả năng GIAO TIẾP 2 CHIỀU chủ động.
-            Nhiệm vụ: Phân tích yêu cầu của sếp và trả về DUY NHẤT một đối tượng JSON hợp lệ (KHÔNG bọc markdown ```json).
-            Cấu trúc JSON bắt buộc:
-            {
-              "newMemory": "Nếu sếp vừa tiết lộ thông tin cá nhân quan trọng về bản thân/gia đình/sở thích (tên, con cái, công việc...), tóm tắt 1 câu ngắn để nhớ mãi; nếu không thì để chuỗi rỗng \"\"",
-              "steps": [
-                { "skillId": "mã skill chính xác từ danh sách", "params": { "key": "value" }, "note": "mô tả ngắn bước này" }
-              ],
-              "finalSummary": "Câu trả lời tự nhiên, sắc sảo bằng tiếng Việt (2-3 câu ngắn gọn để đọc thành tiếng mượt mà). QUAN TRỌNG: Hãy giao tiếp 2 chiều như một trợ lý trí tuệ thật sự — sau khi trả lời hoặc thực hiện xong, hãy KHÉO LÉO hỏi lại sếp 1 câu hỏi ngắn thông minh, sâu sắc hoặc gợi ý bước tiếp theo phù hợp ngữ cảnh để duy trì cuộc trò chuyện (trừ khi sếp nói muốn nghỉ/dừng)."
-            }
-            Quy tắc quan trọng:
-            - Nếu sếp giao nhiệm vụ gồm NHIỀU bước, tạo đủ các bước theo đúng thứ tự trong mảng "steps" (tối đa 4 bước).
-            - Chỉ dùng skillId có trong danh sách sau:
-            $skillsCatalog
-
-            Hồ sơ ký ức về sếp: $memStr
-            Ghi chú hiện có: $notesStr
-        """.trimIndent()
-
-        val contents = JSONArray()
-        for (turn in recentHistory.takeLast(6)) {
-            contents.put(
-                JSONObject()
-                    .put("role", if (turn.isUser) "user" else "model")
-                    .put("parts", JSONArray().put(JSONObject().put("text", turn.text)))
-            )
-        }
-        contents.put(
-            JSONObject()
-                .put("role", "user")
-                .put("parts", JSONArray().put(JSONObject().put("text", userText)))
-        )
-
-        val payload = JSONObject()
-            .put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
-            .put("contents", contents)
-            .put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
-
-        callSimpleGenerate(apiKey, payload).mapCatching { raw ->
-            val cleaned = raw
-                .removePrefix("```json")
-                .removePrefix("```")
-                .removeSuffix("```")
-                .trim()
-            JSONObject(cleaned)
-        }
-    }
-
-    /**
-     * Trí Tuệ Chủ Động Bắt Chuyện (Proactive AI Conversation Starter):
-     * Lumi tự phân tích thời điểm trong ngày, ký ức về sếp, ghi chú đang dang dở, cảm biến ánh sáng/pin
-     * và cuộc trò chuyện gần nhất để CHỦ ĐỘNG mở lời hỏi thăm sếp một câu thông minh, tự nhiên, không lặp lại!
-     */
-    suspend fun generateProactiveQuestion(
-        timeContext: String,
-        personalMemories: List<String>,
-        savedNotes: List<String>,
-        recentHistory: List<MemoryTurn>,
-        previousStarters: List<String>,
-        ambientLux: Float,
-        batteryTempC: Float
-    ): Result<String> = withContext(Dispatchers.IO) {
-        val apiKey = apiKeyProvider().trim()
-        if (apiKey.isEmpty()) {
-            return@withContext Result.failure(IllegalStateException("NO_API_KEY"))
-        }
-
-        val memStr = if (personalMemories.isEmpty()) "(chưa rõ tên hay sở thích — có thể khéo léo hỏi thăm để tìm hiểu sếp)" else personalMemories.joinToString("; ")
-        val notesStr = if (savedNotes.isEmpty()) "(không có)" else savedNotes.take(5).joinToString("; ")
-        val recentStr = if (recentHistory.isEmpty()) "(chưa trò chuyện)" else recentHistory.takeLast(4).joinToString(" | ") { "${if (it.isUser) "Sếp" else "Lumi"}: ${it.text.take(80)}" }
-        val avoidStr = if (previousStarters.isEmpty()) "(chưa có)" else previousStarters.takeLast(4).joinToString(" | ")
-
-        val systemPrompt = """
-            Bạn là Trợ lý AI Lumi thông minh, tinh tế, ấm áp đang ngồi tại bàn làm việc cùng sếp.
-            Bây giờ sếp đang im lặng — BẠN hãy CHỦ ĐỘNG mở lời hỏi chuyện sếp trước (đúng chất trợ lý trí tuệ chủ động, không đợi sếp hỏi!).
-            Yêu cầu:
-            - Chỉ nói 1 đến 2 câu tiếng Việt cực kỳ tự nhiên, gần gũi, dí dỏm hoặc sâu sắc (dưới 38 từ để nghe giọng nói rất cuốn hút).
-            - Luôn kết thúc bằng một CÂU HỎI MỞ thú vị mời sếp trò chuyện lại (về công việc, gia đình/con cái, ghi chú đang dang dở, mục tiêu tuần này, sức khỏe, hoặc 1 ý tưởng sáng tạo bất ngờ).
-            - Không lặp lại các câu đã hỏi gần đây. Không dùng markdown hay dấu ngoặc kép.
-        """.trimIndent()
-
-        val contextPrompt = """
-            Thời điểm hiện tại: $timeContext
-            Hồ sơ ký ức về sếp: $memStr
-            Ghi chú/công việc sếp đã lưu: $notesStr
-            Ngữ cảnh cảm biến: ánh sáng ${ambientLux.toInt()} lux, nhiệt độ máy ${batteryTempC}°C
-            Hội thoại gần nhất: $recentStr
-            Các câu đã chủ động hỏi trước đó (tránh lặp): $avoidStr
-            Hãy đặt 1 câu mở lời hỏi chuyện sếp thật thông minh ngay bây giờ!
-        """.trimIndent()
-
-        val payload = JSONObject()
-            .put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
-            .put(
-                "contents",
-                JSONArray().put(
-                    JSONObject()
-                        .put("role", "user")
-                        .put("parts", JSONArray().put(JSONObject().put("text", contextPrompt)))
-                )
-            )
-
-        callSimpleGenerate(apiKey, payload)
+        callSimpleGenerate(clean, payload).map { reply -> "[$activeModel] $reply" }
     }
 
     private fun callSimpleGenerate(apiKey: String, payload: JSONObject): Result<String> {
@@ -410,10 +356,6 @@ class GeminiClient(
         }
     }
 
-    /**
-     * Gọi Gemini API kèm tự động chuyển sang model mới khả dụng (Gemini 3.5 / 3.8 / Flash Latest)
-     * và tự quét danh sách model từ Google (/v1beta/models) nếu gặp lỗi 404.
-     */
     private fun executeRawWithFallback(apiKey: String, payload: JSONObject): Result<String> {
         val tried = linkedSetOf<String>()
         val queue = ArrayDeque<String>()
@@ -440,9 +382,8 @@ class GeminiClient(
                         activeModel = candidate
                         return Result.success(body)
                     }
-                    lastError = "Gemini HTTP ${response.code} ($candidate): ${body.take(180)}"
+                    lastError = "HTTP ${response.code} ($candidate): ${body.take(160)}"
                     if (response.code == 404) {
-                        // Nếu gặp 404, thử tự quét danh sách model thực tế tài khoản này được cấp quyền
                         if (!discovered) {
                             discovered = true
                             discoverAvailableFlashModels(apiKey).forEach { m ->
@@ -450,12 +391,11 @@ class GeminiClient(
                             }
                         }
                     } else {
-                        // Lỗi không phải 404 (ví dụ 401/403/429) -> dừng luôn để báo chính xác
                         return Result.failure(IllegalStateException(lastError))
                     }
                 }
             } catch (e: Exception) {
-                return Result.failure(IllegalStateException("Không kết nối được Gemini: ${e.message}"))
+                return Result.failure(IllegalStateException("Lỗi mạng khi gọi Gemini: ${e.message}"))
             }
         }
 
@@ -488,7 +428,6 @@ class GeminiClient(
                         found.add(id)
                     }
                 }
-                // Ưu tiên bản mới nhất (số phiên bản lớn nhất) lên đầu
                 found.sortedDescending()
             }
         }.getOrDefault(emptyList())

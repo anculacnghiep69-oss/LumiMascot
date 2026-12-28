@@ -24,32 +24,16 @@ jobs:
         with:
           gradle-version: '8.8'
 
-      - name: Generate Release Signing Keystore
-        run: |
-          keytool -genkeypair -v \
-            -keystore "$RUNNER_TEMP/lumi-release.jks" \
-            -storetype PKCS12 \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -alias lumimascot \
-            -storepass lumimascot2026 \
-            -keypass lumimascot2026 \
-            -dname "CN=LumiMascot, OU=Mobile, O=LumiMascot, L=Hanoi, C=VN"
-
-      - name: Build Signed Safe Release APK
-        env:
-          LUMI_KEYSTORE_PATH: ${{ runner.temp }}/lumi-release.jks
-          LUMI_KEYSTORE_PASS: lumimascot2026
-          LUMI_KEY_ALIAS: lumimascot
-          LUMI_KEY_PASS: lumimascot2026
+      - name: Build Signed Work Release APK
         run: |
           gradle assembleRelease --no-daemon --stacktrace
-          cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/LumiMascot-Safe-v0.6.2.apk
+          cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/LumiMascot-Work-v1.0.0.apk
 
-      - name: Upload LumiMascot Safe Release APK
+      - name: Upload LumiMascot Work Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: LumiMascot-Safe-APK
-          path: app/build/outputs/apk/release/LumiMascot-Safe-v0.6.2.apk
+          name: LumiMascot-Work-APK
+          path: app/build/outputs/apk/release/LumiMascot-Work-v1.0.0.apk
           retention-days: 30
 
   test-family-backend:
